@@ -11,6 +11,10 @@ read and patched:
 
 ## [Unreleased]
 
+### Fixed
+
+- In tests, `actingAs`, `withSession` and `withCookie` work after a request has been made. A response sets the session cookie again, and the test client then held two cookies with one name and stopped with `CookieConflict`, so a test could not sign in as a second user. The test client now keeps one cookie per name.
+
 ## [0.0.17] - 2026-12-12
 
 ### Changed
