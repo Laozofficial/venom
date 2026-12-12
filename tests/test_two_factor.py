@@ -91,14 +91,14 @@ def test_an_older_login_controller_gets_the_challenge_added(project, console):
     useSqlite(project)
     assert run(console, "make:auth")[0] == 0
     login = project / "app/Http/Controllers/Auth/LoginController.py"
-    older = login.read_text(encoding="utf-8").replace("from venom import Auth, TwoFactor, ctx", "from venom import Auth, ctx")
+    older = login.read_text(encoding="utf-8").replace("from venom import Auth, TwoFactor, __, ctx", "from venom import Auth, __, ctx")
     older = older.replace("        if TwoFactor.required(credentials):\n"
                           "            return TwoFactor.challenge(request, remember=request.boolean('remember'))\n", "")
     assert "TwoFactor" not in older
     login.write_text(older, encoding="utf-8")
     assert run(console, "install:two-factor")[0] == 0
     patched = login.read_text(encoding="utf-8")
-    assert "from venom import Auth, TwoFactor, ctx" in patched
+    assert "from venom import Auth, TwoFactor, __, ctx" in patched
     assert patched.index("if TwoFactor.required(credentials):") < patched.index("if Auth.attempt(")
 
 

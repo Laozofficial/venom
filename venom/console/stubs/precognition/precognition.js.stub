@@ -1,0 +1,83 @@
+// Live validation for a plain form, through a route with the `precognitive` middleware.
+//
+//   <form method="post" action="/users">
+//       <input name="email">
+//       <p data-error="email"></p>
+//   </form>
+//
+//   Precognition.watch(document.querySelector('form'))
+(function (global) {
+    // items[0][name] is reported by the server as items.0.name
+    function dotted(name) {
+        return name.replace(/\[\]$/, '').replace(/\[([^\]]*)\]/g, '.$1')
+    }
+
+    function formData(form) {
+        const data = new FormData(form)
+        Array.from(data.entries()).forEach(function (entry) {
+            if (entry[1] instanceof File) {
+                data.delete(entry[0])
+            }
+        })
+        return data
+    }
+
+    // Ask the server to validate the form without submitting it. `only` is a list of field
+    // names; leave it out to validate every field. Resolves to { valid, errors }.
+    async function validate(form, only) {
+        const method = (form.getAttribute('method') || 'get').toUpperCase()
+        const headers = { Precognition: 'true', Accept: 'application/json' }
+        if (only && only.length) {
+            headers['Precognition-Validate-Only'] = only.map(dotted).join(',')
+        }
+        const data = formData(form)
+        let url = form.action
+        const request = { method: method, headers: headers, credentials: 'same-origin' }
+        if (method === 'GET') {
+            url += (url.indexOf('?') === -1 ? '?' : '&') + new URLSearchParams(data).toString()
+        } else {
+            request.body = data
+        }
+        const response = await fetch(url, request)
+        if (response.status === 204 && response.headers.get('Precognition-Success') === 'true') {
+            return { valid: true, errors: {} }
+        }
+        if (response.status === 422) {
+            const body = await response.json()
+            return { valid: false, errors: body.errors || {} }
+        }
+        throw new Error('The precognitive request failed with status ' + response.status + '.')
+    }
+
+    // Write each field's first error into the element marked data-error="<field>".
+    function show(form, errors, only) {
+        const names = only && only.length ? only.map(dotted) : null
+        form.querySelectorAll('[data-error]').forEach(function (target) {
+            const name = target.getAttribute('data-error')
+            if (names && names.indexOf(name) === -1) {
+                return
+            }
+            target.textContent = errors[name] ? errors[name][0] : ''
+        })
+    }
+
+    // Validate a field each time it changes and show its error.
+    function watch(form, options) {
+        const delay = options && options.delay !== undefined ? options.delay : 300
+        const timers = {}
+        form.addEventListener('change', function (event) {
+            const name = event.target.name
+            if (!name) {
+                return
+            }
+            clearTimeout(timers[name])
+            timers[name] = setTimeout(function () {
+                validate(form, [name]).then(function (result) {
+                    show(form, result.errors, [name])
+                })
+            }, delay)
+        })
+    }
+
+    global.Precognition = { validate: validate, show: show, watch: watch }
+})(window)

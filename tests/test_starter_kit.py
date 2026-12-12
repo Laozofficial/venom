@@ -46,6 +46,7 @@ def test_the_kit_writes_its_files_and_sets_tailwind_up(project, console):
     assert "redirectTo = '/dashboard'" in (project / "app/Http/Controllers/Auth/LoginController.py").read_text(encoding="utf-8")
     routes = (project / "routes/web.py").read_text(encoding="utf-8")
     assert "Auth.routes()" in routes and "[ProfileController, 'destroy']" in routes
+    assert "Route.view('/dashboard', 'dashboard').name('dashboard')" in routes and "lambda" not in routes
 
     package = json.loads((project / "package.json").read_text(encoding="utf-8"))
     assert {"vite", "tailwindcss", "@tailwindcss/vite"} <= set(package["devDependencies"])

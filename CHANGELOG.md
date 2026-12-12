@@ -11,6 +11,24 @@ read and patched:
 
 ## [Unreleased]
 
+## [0.0.20] - 2026-12-12
+
+### Added
+
+- Precognition: live validation from the front end. The `precognitive` middleware answers a request sent with the `Precognition: true` header by validating it and stopping: `204` with `Precognition-Success: true` when it passes, the usual `422` JSON when it does not. `Precognition-Validate-Only` limits the check to the fields named. A FormRequest is validated without the action being entered. `request.isPrecognitive()` and `request.isAttemptingPrecognition()` are available, tests have `withPrecognition()` and `assertSuccessfulPrecognition()`, and `venom install:precognition` writes a small browser helper to `public/js/precognition.js`.
+- `venom lang:publish` copies the framework's language files (`auth`, `pagination`, `passwords`, `validation`) into `lang/en`, with `--existing` and `--force`. The framework now ships those lines itself, so `__('auth.failed')` works in a new application, and a line in your own file wins over the built-in one. Validation messages are read from `lang/<locale>/validation.py`.
+- Interactive prompts in `venom.prompts`, after Laravel Prompts: `text`, `textarea`, `password`, `confirm`, `select`, `multiselect`, `suggest`, `search`, `multisearch`, `pause`, `spin`, `progress`, `table`, `form` and the `note`, `info`, `warning`, `error`, `alert`, `intro` and `outro` messages. They are drawn in place on a terminal and fall back to plain questions without one. A command has `this.text`, `this.select`, `this.multiselect`, `this.suggest`, `this.search`, `this.spin` and the rest.
+- Tests answer the new prompts with `expectsQuestion`, `expectsConfirmation`, `expectsChoice` and the new `expectsSearch`. `Prompt.fake([...keys])` plays key presses.
+- `venom test` runs the application's tests, with `--filter` and `--stop-on-failure`. `venom test --parallel` runs them in several processes (`pip install "venom-framework[parallel]"`), each with a test database of its own, created and migrated on first use. `--processes=N` sets how many and `--recreate-databases` starts them afresh. `ParallelTesting` has `token()` and the `setUpProcess`, `setUpTestCase`, `setUpTestDatabase`, `tearDownTestCase` and `tearDownProcess` hooks.
+- Model broadcasting: a model with the `BroadcastsEvents` mixin broadcasts its own `created`, `updated`, `deleted`, `trashed` and `restored` events. `broadcastOn(event)` names the channels, and a model in that list stands for its own private channel. `broadcastAs` and `broadcastWith` change the name and the payload, `Broadcast.channel(Post, callback)` authorizes a model's channel, and `broadcastCreated()` and its siblings send one by hand. Broadcasts wait for an open transaction to commit. Needs venom-orm 0.0.10.
+- The logged-in user is typed as your own model: `venom model:types` writes a stub naming the model of the default guard, so `auth().user()`, `request.user()` and `Auth.user()` read as that model in an editor and under mypy. The package ships `py.typed`.
+
+### Changed
+
+- `make:auth` and the starter kit write routes that only show a view with `Route.view()`.
+- The generated login and password controllers read their messages with `__()`, so a published `auth.py` or `passwords.py` changes them.
+- `expectsChoice(question, answer, choices)` checks that the choices offered are the ones listed, as Laravel does. Pass `strict=True` to check their order too.
+
 ## [0.0.19] - 2026-12-12
 
 ### Changed

@@ -5,6 +5,13 @@
     roles = this.choice('Which roles?', ['admin', 'editor', 'viewer'], default='viewer', multiple=True)
     this.withProgressBar(users, lambda user: performTask(user))
 
+The prompts of Laravel Prompts are here too, each one a function of venom.prompts:
+
+    name = this.text('What is your name?', required=True)
+    roles = this.multiselect('Which roles?', ['admin', 'editor', 'viewer'])
+    user = this.search('Find a user', lambda value: findUsers(value))
+    this.spin(lambda: importUsers(), 'Importing...')
+
 A test output (venom.testing's PendingCommand) answers every prompt itself, so commands that ask
 questions can be tested without a keyboard.
 """
@@ -130,6 +137,58 @@ class InteractsWithIO:
             elif part in choices:
                 picked.append(part)
         return picked or [choices[defaultIndex]]
+
+    def _prompt(this, name: str, *arguments: Any, **options: Any) -> Any:
+        """Ask one of venom.prompts' prompts on this command's output."""
+        from venom import prompts
+
+        with prompts.usingOutput(this.output):
+            return getattr(prompts, name)(*arguments, **options)
+
+    def text(this, label: str, placeholder: str = "", default: str = "", required: bool | str = False,
+             validate: Any = None, hint: str = "", transform: Callable[[str], Any] | None = None) -> str:
+        return this._prompt("text", label, placeholder, default, required, validate, hint, transform)
+
+    def textarea(this, label: str, placeholder: str = "", default: str = "", required: bool | str = False,
+                 validate: Any = None, hint: str = "", rows: int = 5,
+                 transform: Callable[[str], Any] | None = None) -> str:
+        return this._prompt("textarea", label, placeholder, default, required, validate, hint, rows, transform)
+
+    def password(this, label: str, placeholder: str = "", required: bool | str = False, validate: Any = None,
+                 hint: str = "", transform: Callable[[str], Any] | None = None) -> str:
+        return this._prompt("password", label, placeholder, required, validate, hint, transform)
+
+    def select(this, label: str, options: Any, default: Any = None, scroll: int = 5, validate: Any = None,
+               hint: str = "", required: bool | str = True, transform: Callable[[Any], Any] | None = None) -> Any:
+        return this._prompt("select", label, options, default, scroll, validate, hint, required, transform)
+
+    def multiselect(this, label: str, options: Any, default: Sequence[Any] = (), scroll: int = 5,
+                    required: bool | str = False, validate: Any = None, hint: str = "",
+                    transform: Callable[[list], Any] | None = None) -> list:
+        return this._prompt("multiselect", label, options, default, scroll, required, validate, hint, transform)
+
+    def suggest(this, label: str, options: Sequence[str] | Callable[[str], Sequence[str]], placeholder: str = "",
+                default: str = "", scroll: int = 5, required: bool | str = False, validate: Any = None,
+                hint: str = "", transform: Callable[[str], Any] | None = None) -> str:
+        return this._prompt("suggest", label, options, placeholder, default, scroll, required, validate, hint,
+                            transform)
+
+    def search(this, label: str, options: Callable[[str], Any], placeholder: str = "", scroll: int = 5,
+               validate: Any = None, hint: str = "", required: bool | str = True,
+               transform: Callable[[Any], Any] | None = None) -> Any:
+        return this._prompt("search", label, options, placeholder, scroll, validate, hint, required, transform)
+
+    def multisearch(this, label: str, options: Callable[[str], Any], placeholder: str = "", scroll: int = 5,
+                    required: bool | str = False, validate: Any = None, hint: str = "",
+                    transform: Callable[[list], Any] | None = None) -> list:
+        return this._prompt("multisearch", label, options, placeholder, scroll, required, validate, hint,
+                            transform)
+
+    def pause(this, message: str = "Press ENTER to continue.") -> bool:
+        return this._prompt("pause", message)
+
+    def spin(this, callback: Callable[[], Any], message: str = "") -> Any:
+        return this._prompt("spin", callback, message)
 
     def createProgressBar(this, maximum: int = 0) -> ProgressBar:
         return ProgressBar(this.output, maximum)

@@ -41,6 +41,7 @@ from venom.contracts import ShouldBeUnique, ShouldBroadcast, ShouldBroadcastNow,
 from venom.broadcasting import (
     Broadcast,
     BroadcastException,
+    BroadcastsEvents,
     Channel,
     InteractsWithSockets,
     PresenceChannel,
@@ -148,6 +149,7 @@ from venom.http.cookies import Cookie
 from venom.http.core_middleware import EncryptCookies, ValidateSignature
 from venom.http.cors import HandleCors
 from venom.http.exceptions import InvalidSignatureException
+from venom.http.precognition import HandlePrecognitiveRequests
 from venom.routing.url_generator import URL
 from venom.support.helpers import report_if, report_unless
 
@@ -165,6 +167,7 @@ _ORM_NAMES = {
 
 # Batches, job middleware, Slack and Vonage notifications, and the console progress bar.
 from venom.console.prompts import ProgressBar
+from venom.support.parallel_testing import ParallelTesting
 from venom.contracts import ShouldBeEncrypted
 from venom.notifications.channels import SlackMessage, VonageMessage
 from venom.queue import QueueBusy
@@ -190,14 +193,14 @@ def __getattr__(name: str):
     raise AttributeError(f"module 'venom' has no attribute {name!r}")
 
 
-__version__ = "0.0.19"
+__version__ = "0.0.20"
 
 __all__ = [
     "FormRequest", "ImplicitRule", "MessageBag", "Password", "Rule", "UploadedFile", "ValidationException",
     "ValidationRule", "Validator", "validator",
     "Address", "Attachment", "Content", "Envelope", "Headers", "Log", "Mail", "Mailable",
     "Dispatchable", "Event", "ShouldBeUnique", "ShouldBroadcast", "ShouldBroadcastNow", "ShouldQueue", "event",
-    "Broadcast", "BroadcastException", "Channel", "InteractsWithSockets", "PresenceChannel", "PrivateChannel", "broadcast",
+    "Broadcast", "BroadcastException", "BroadcastsEvents", "Channel", "InteractsWithSockets", "PresenceChannel", "PrivateChannel", "broadcast",
     "Cache", "Limit", "RateLimiter", "cache",
     "Bus", "Job", "Queue", "dispatch", "dispatchSync",
     "Storage",
@@ -341,9 +344,10 @@ __all__ = [
     "with_",
     "view",
     # HTTP, routing, maintenance mode and error handling parity
-    "Cookie", "DiagnosingHealth", "EncryptCookies", "Exceptions", "HandleCors", "InvalidSignatureException",
+    "Cookie", "DiagnosingHealth", "EncryptCookies", "Exceptions", "HandleCors", "HandlePrecognitiveRequests",
+    "InvalidSignatureException",
     "Lottery", "PreventRequestsDuringMaintenance", "URL", "ValidateSignature", "report_if", "report_unless",
     # Queues, notifications and console parity
-    "Batch", "Batchable", "PendingBatch", "ProgressBar", "QueueBusy", "RateLimited", "ShouldBeEncrypted", "Skip",
+    "Batch", "Batchable", "ParallelTesting", "PendingBatch", "ProgressBar", "QueueBusy", "RateLimited", "ShouldBeEncrypted", "Skip",
     "SkipIfBatchCancelled", "SlackMessage", "ThrottlesExceptions", "VonageMessage", "WithoutOverlapping",
 ]

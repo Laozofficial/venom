@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "venom-framework"
-version = "0.0.19"
+version = "0.0.20"
 description = "Laravel for people who have never written Python."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -41,9 +41,11 @@ all = ["venom-orm[all]>=0.0.7,<0.1"]
 sqs = ["boto3>=1.26"]
 dynamodb = ["boto3>=1.26"]
 sftp = ["paramiko>=3"]
+# venom test --parallel
+parallel = ["pytest-xdist>=3"]
 # The QR code on the two-factor settings page
 two-factor = ["segno>=1.5"]
-dev = ["pytest>=8", "ruff>=0.6", "httpx>=0.27", "venom-orm>=0.0.7,<0.1"]
+dev = ["pytest>=8", "pytest-xdist>=3", "ruff>=0.6", "httpx>=0.27", "venom-orm>=0.0.7,<0.1"]
 
 [project.entry-points."venom.commands"]
 about = "venom.console.commands.about:AboutCommand"
@@ -115,6 +117,8 @@ serve = "venom.console.commands.serve:ServeCommand"
 "make:middleware" = "venom.console.commands.make.simple:MakeMiddlewareCommand"
 "make:command" = "venom.console.commands.make.simple:MakeCommandCommand"
 "make:view" = "venom.console.commands.make.simple:MakeViewCommand"
+"lang:publish" = "venom.console.commands.publish:LangPublishCommand"
+"install:precognition" = "venom.console.commands.precognition:InstallPrecognitionCommand"
 
 [project.entry-points."venom.command_providers"]
 project = "venom.console.project:registerProjectCommands"
@@ -123,7 +127,7 @@ project = "venom.console.project:registerProjectCommands"
 Homepage = "https://github.com/Laozofficial/venom"
 
 [tool.hatch.build.targets.wheel]
-packages = ["venom"]
+packages = ["venom", "venom_types"]
 
 [tool.hatch.build.targets.sdist]
 exclude = ["/benchmarks", "/.github"]
