@@ -16,6 +16,9 @@ Routes name middleware by alias: `Route.get(...).middleware('auth', 'can:update,
 middleware's `handle` may take the request only, or the request and its parameters; the
 part after the colon is split on commas and passed as extra positional strings.
 
+An async middleware is `async def handle(this, request, next)` and awaits the rest of the chain:
+`return await next(request)`. Sync and async middleware mix freely in one chain.
+
 A middleware with a terminate(request, response) method has it called after the response has
 been sent, for work the visitor should not wait for. The priority list keeps framework middleware
 in a stable order (cookies, then the session, then auth...) wherever a route names them.
@@ -24,7 +27,9 @@ in a stable order (cookies, then the session, then auth...) wherever a route nam
 from __future__ import annotations
 
 import inspect
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
+
+from venom.support.asynchronous import isAsync, runSync
 
 
 class Middleware:
@@ -234,11 +239,74 @@ class MiddlewareRegistry:
 
 
 class Pipeline:
-    """Send a request through middleware and into a destination."""
+    """Send a request through middleware and into a destination.
 
-    def __init__(this, middleware: list[tuple[Any, list[str]]], destination: Callable[[Any], Any]) -> None:
+    A chain with an `async def` action or middleware runs with runAsync() on the event loop: async
+    steps are awaited there, sync middleware runs on a worker thread as before, and its next()
+    brings the rest of the chain back to the loop. A chain with nothing async runs with run(),
+    entirely on a worker thread, exactly as it always has."""
+
+    def __init__(this, middleware: list[tuple[Any, list[str]]], destination: Callable[[Any], Any],
+                 asyncDestination: Callable[[Any], Awaitable[Any]] | None = None,
+                 watch: Callable[[Awaitable[Any]], Awaitable[Any]] | None = None) -> None:
         this.middleware = middleware
         this.destination = destination
+        this.asyncDestination = asyncDestination
+        this.watch = watch
+        this._isAsync: bool | None = None
+
+    @property
+    def isAsync(this) -> bool:
+        """True when the action or any middleware in the chain is `async def`."""
+        if this._isAsync is None:
+            this._isAsync = this.asyncDestination is not None or any(
+                _handlesAsync(item) for item, _parameters in this.middleware)
+        return this._isAsync
+
+    async def runAsync(this, request: Any, terminable: list[Any] | None = None) -> Any:
+        return await this._watched(this._asyncStep(0, terminable), request)
+
+    def _watched(this, step: Callable[[Any], Awaitable[Any]], request: Any) -> Awaitable[Any]:
+        return step(request) if this.watch is None else this.watch(step(request))
+
+    def _asyncStep(this, index: int, terminable: list[Any] | None = None) -> Callable[[Any], Awaitable[Any]]:
+        if index >= len(this.middleware):
+            if this.asyncDestination is not None:
+                return this.asyncDestination
+            destination = this.destination
+
+            async def runDestination(request: Any) -> Any:
+                return await runSync(destination, request)
+
+            return runDestination
+        middlewareClass, parameters = this.middleware[index]
+        nextStep = this._asyncStep(index + 1, terminable)
+
+        async def runMiddleware(request: Any) -> Any:
+            instance = middlewareClass() if isinstance(middlewareClass, type) else middlewareClass
+            if terminable is not None and callable(getattr(instance, "terminate", None)):
+                terminable.append(instance)
+            handler = _asyncHandle(instance) or getattr(instance, "handle", instance)
+            extra = list(parameters) if parameters and _acceptsParameters(handler) else []
+            if isAsync(handler):
+                result = await handler(request, nextStep, *extra)
+                while inspect.isawaitable(result):  # `return next(request)` without the await
+                    result = await result
+                return result
+
+            # A sync middleware runs on a worker thread. Its next() waits there while the rest of
+            # the chain runs back on the event loop.
+            async def watchedNext(nextRequest: Any) -> Any:
+                return await this._watched(nextStep, nextRequest)
+
+            def syncNext(nextRequest: Any) -> Any:
+                from anyio.from_thread import run as runOnLoop
+
+                return runOnLoop(watchedNext, nextRequest)
+
+            return await runSync(handler, request, syncNext, *extra)
+
+        return runMiddleware
 
     def run(this, request: Any, terminable: list[Any] | None = None) -> Any:
         """terminable collects the instances that have terminate(), for after the response is sent."""
@@ -260,6 +328,18 @@ class Pipeline:
             return handler(request, nextStep)
 
         return runMiddleware
+
+
+def _handlesAsync(middleware: Any) -> bool:
+    """An `async def handle` (or an async callable used as middleware) makes the chain async.
+    A handleAsync() alone does not: it is only preferred once the chain is async anyway."""
+    return isAsync(getattr(middleware, "handle", middleware))
+
+
+def _asyncHandle(instance: Any) -> Callable[..., Any] | None:
+    """handleAsync(request, next), which framework middleware offers for async chains."""
+    method = getattr(instance, "handleAsync", None)
+    return method if method is not None and isAsync(method) else None
 
 
 def _acceptsParameters(handler: Callable) -> bool:

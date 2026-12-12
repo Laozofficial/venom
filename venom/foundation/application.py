@@ -35,12 +35,15 @@ from starlette.staticfiles import StaticFiles
 from venom.database import Database, connectionResolver
 from venom.database.raw import configureRawDatabase
 from venom.foundation.context import Context
+from venom.foundation.event_loop import ThreadLimit, blockingWatchFor, keepingContext
 from venom.http.cookies import CookieJar
 from venom.http.exceptions import NotFound, RecordNotFoundException
 from venom.http.method_spoofing import MethodSpoofing
 from venom.http.middleware import MiddlewareRegistry, Pipeline
 from venom.http.request import Request
+from venom.http.response import StreamedResponse
 from venom.routing.route import Route, RouteDefinition
+from venom.support.asynchronous import isAsync, runSync
 from venom.support.config import config, loadDefaults, loadFromFolder
 from venom.support.env import loadEnv
 from venom.view import setViewPaths
@@ -56,6 +59,8 @@ class Application:
         this.middleware = MiddlewareRegistry()
         this.sessions: Any = None
         this._pipelines: dict[int, Pipeline] = {}
+        this._threadedPreparation: dict[int, bool] = {}
+        this._threadLimit = ThreadLimit(None)
         from venom.foundation.exceptions import Exceptions
 
         this.exceptions = Exceptions()
@@ -225,6 +230,7 @@ class Application:
         Database.reset()
         configureRawDatabase(config("database"), this.basePath)
         this._pipelines = {}
+        this._threadedPreparation = {}
         this.providers = this._loadProviders()
         for provider in this.providers:
             provider.register()
@@ -423,6 +429,8 @@ class Application:
         this.boot()
         from venom.routing.route import expandUri
 
+        # config('async.threads'): the worker thread pool for sync code, set only when the app asks
+        this._threadLimit = ThreadLimit(config("async.threads"))
         # A route with optional parameters ({name?}) answers each of its shorter paths too.
         routes = [
             VenomRoute(path, this._endpoint(route), methods=route.methods,
@@ -478,15 +486,22 @@ class Application:
             request = Request(incoming.scope, body, incoming.path_params)
             cookies = CookieJar(request, this._cookieDefaults())
             terminable: list[Any] = []
+            this._threadLimit.apply()
             with Context(request) as requestContext:
                 requestContext.set("route", route)
                 requestContext.set("cookies", cookies)
                 this._bindAuth(request, cookies, requestContext)
                 try:
-                    # The worker thread must see this request's Context, so it runs inside a copy of ours.
-                    result = await run_in_threadpool(contextvars.copy_context().run, this._handle, route, request,
-                                                     terminable)
+                    if this._pipeline(route).isAsync:
+                        # An async def action or middleware: the chain runs on the event loop.
+                        result = await this._pipeline(route).runAsync(request, terminable)
+                    else:
+                        # The worker thread must see this request's Context, so it runs inside a copy of ours.
+                        result = await run_in_threadpool(contextvars.copy_context().run, this._handle, route, request,
+                                                         terminable)
                     response = _toResponse(result)
+                    if isinstance(response, StreamedResponse):
+                        response.body_iterator = keepingContext(response.body_iterator, requestContext)
                 except Exception as error:
                     rendered = this._renderException(request, error)
                     if rendered is not None:
@@ -529,7 +544,11 @@ class Application:
             if route.excludedMiddlewares:
                 excluded = {item for item, _parameters in this.middleware.resolve(route.excludedMiddlewares)}
                 resolved = [(item, parameters) for item, parameters in resolved if item not in excluded]
-            this._pipelines[key] = Pipeline(resolved, lambda request, route=route: this._respond(route, request))
+            asyncDestination = None
+            if _isAsyncAction(handler):
+                asyncDestination = lambda request, route=route: this._respondAsync(route, request)  # noqa: E731
+            this._pipelines[key] = Pipeline(resolved, lambda request, route=route: this._respond(route, request),
+                                            asyncDestination, blockingWatchFor(route, handler))
         return this._pipelines[key]
 
     def _respond(this, route: RouteDefinition, request: Request) -> Any:
@@ -580,6 +599,79 @@ class Application:
         except PrecognitionPassed:
             pass
         return successResponse()
+
+    # Async actions -----------------------------------------------------------------------------------
+
+    async def _respondAsync(this, route: RouteDefinition, request: Request) -> Any:
+        """_respond for an `async def` action, on the event loop. Exceptions are rendered the same way."""
+        try:
+            return _toResponse(await this._invokeAsync(route, request))
+        except Exception as error:
+            rendered = this._renderException(request, error)
+            if rendered is None:
+                raise
+            this._reportException(error)
+            return rendered
+
+    async def _invokeAsync(this, route: RouteDefinition, request: Request) -> Any:
+        """_invoke for an async action. Route model binding and form requests may query the database,
+        so with route parameters or a form request they are resolved on a worker thread first."""
+        from venom.foundation.context import context
+
+        handler, _controller = _resolveAction(route.action)
+        requestContext = context()
+        if this._preparesOnThread(route, handler):
+            finished, value = await runSync(this._prepareCall, route, request, handler, requestContext)
+        else:
+            finished, value = this._prepareCall(route, request, handler, requestContext)
+        if finished:
+            return await _awaited(value)
+        if request.isPrecognitive():
+            from venom.http.precognition import PrecognitionPassed, successResponse
+
+            try:
+                await _awaited(handler(**value))
+            except PrecognitionPassed:
+                pass
+            return successResponse()
+        return await _awaited(handler(**value))
+
+    def _prepareCall(this, route: RouteDefinition, request: Request, handler: Any,
+                     requestContext: Context) -> tuple[bool, Any]:
+        """Everything _invoke does before it calls the action. (True, result) when the action is not
+        entered: a missing model's callback, or a precognitive request already answered. (False,
+        arguments) when it is."""
+        try:
+            _substituteBindings(route, request, handler, requestContext)
+        except Exception as error:
+            if not NotFound.matches(error):
+                raise
+            missing = route.missingCallback or _explicitMissing(route, error)
+            if missing is None:
+                raise
+            from venom.foundation.exceptions import _call
+
+            return True, _call(missing, request, error)
+        if not request.isPrecognitive():
+            return False, _injectArguments(handler, request, requestContext)
+        from venom.http.precognition import PrecognitionPassed, successResponse, validatesInline
+
+        try:
+            arguments = _injectArguments(handler, request, requestContext)
+        except PrecognitionPassed:
+            return True, successResponse()
+        hasFormRequest = any(hasattr(argument, "validateResolved") for argument in arguments.values())
+        if hasFormRequest or not validatesInline(handler):
+            return True, successResponse()
+        return False, arguments
+
+    def _preparesOnThread(this, route: RouteDefinition, handler: Any) -> bool:
+        key = id(route)
+        if key not in this._threadedPreparation:
+            formRequest = any(isinstance(annotation, type) and annotation is not Request and issubclass(annotation, Request)
+                              for annotation in _handlerAnnotations(handler).values())
+            this._threadedPreparation[key] = formRequest or bool(route.parameterNames())
+        return this._threadedPreparation[key]
 
     def _reportException(this, error: Exception, incoming: StarletteRequest | None = None) -> None:
         """Every exception goes to the handler, as Laravel's does; dontReport, callbacks and levels apply."""
@@ -773,6 +865,18 @@ def _injectArguments(handler: Any, request: Request, context: Context) -> dict[s
     return kwargs
 
 
+def _isAsyncAction(handler: Any) -> bool:
+    """An `async def` action: a function, controller method, invokable class or closure. An async
+    generator action is one too; what it yields is streamed."""
+    return isAsync(handler) or inspect.isasyncgenfunction(getattr(handler, "__func__", handler))
+
+
+async def _awaited(value: Any) -> Any:
+    while inspect.isawaitable(value):
+        value = await value
+    return value
+
+
 def _optionalParameters(context: Context) -> list[str]:
     from venom.routing.route import optionalParameters
 
@@ -804,6 +908,9 @@ def _toResponse(result: Any) -> Response:
         return VenomJsonResponse(result, status_code=201 if getattr(result, "wasRecentlyCreated", False) else 200)
     if isinstance(result, bytes):
         return Response(result)
+    if inspect.isasyncgen(result) or hasattr(result, "__aiter__"):
+        # An async generator (or any async iterator) is streamed, one chunk per item
+        return StreamedResponse(result)
     if isinstance(result, tuple) and len(result) == 2:
         content, status = result
         response = _toResponse(content)
@@ -977,7 +1084,24 @@ def _scheduleTerminate(response: Response, instances: list[Any], request: Reques
     tasks = BackgroundTasks()
     if response.background is not None:
         tasks.add_task(response.background)
-    tasks.add_task(terminateAll)
+    awaited = [instance for instance in instances if isAsync(instance.terminate)]
+    if awaited:
+        # An `async def terminate` is awaited on the event loop, after the sync ones
+        instances = [instance for instance in instances if instance not in awaited]
+
+        async def terminateAllAsync() -> None:
+            for instance in awaited:
+                try:
+                    await instance.terminate(request, response)
+                except Exception as error:  # noqa: BLE001
+                    from venom.support.helpers import report
+
+                    report(error)
+
+        tasks.add_task(terminateAll)
+        tasks.add_task(terminateAllAsync)
+    else:
+        tasks.add_task(terminateAll)
     response.background = tasks
 
 

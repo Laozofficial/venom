@@ -6,7 +6,41 @@ from typing import Any
 
 from starlette.responses import HTMLResponse, JSONResponse
 from starlette.responses import RedirectResponse as _Redirect
-from starlette.responses import Response
+from starlette.responses import Response, StreamingResponse
+
+
+class StreamedResponse(StreamingResponse):
+    """A response sent a chunk at a time, while the action's generator produces it. The request's
+    Context (auth, the session, context()) stays current for the whole stream.
+
+        async def report(request: ctx.Request):
+            async for row in Order.query().cursorAsync():
+                yield f"{row.id},{row.total}\\n"
+    """
+
+    def __init__(this, content: Any, status: int = 200, headers: dict | None = None,
+                 mediaType: str | None = "text/html") -> None:
+        if callable(content) and not hasattr(content, "__aiter__") and not hasattr(content, "__iter__"):
+            content = content()
+        super().__init__(_chunksOf(content), status_code=status, headers=headers, media_type=mediaType)
+
+
+async def _items(content: Any) -> Any:
+    """What an async or sync iterable yields. A sync one is advanced on a worker thread."""
+    if hasattr(content, "__aiter__"):
+        async for item in content:
+            yield item
+        return
+    from starlette.concurrency import iterate_in_threadpool
+
+    async for item in iterate_in_threadpool(iter(content)):
+        yield item
+
+
+async def _chunksOf(content: Any) -> Any:
+    """str and bytes pass through; anything else is written as its str()."""
+    async for chunk in _items(content):
+        yield chunk if isinstance(chunk, (str, bytes, memoryview)) else str(chunk)
 
 
 class ResponseFactory:
@@ -28,6 +62,26 @@ class ResponseFactory:
         from venom.view import view
 
         return HTMLResponse(str(view(name, data or {})), status_code=status)
+
+    def stream(this, content: Any, status: int = 200, headers: dict | None = None,
+               mediaType: str = "text/html") -> StreamedResponse:
+        """Send what a generator yields as it yields it: response().stream(rows()). An async
+        generator runs on the event loop; a sync one runs on a worker thread."""
+        return StreamedResponse(content, status, headers, mediaType)
+
+    def eventStream(this, content: Any, event: str = "update", endStreamWith: str | None = "</stream>",
+                    headers: dict | None = None) -> StreamedResponse:
+        """Server-sent events, Laravel's response()->eventStream(): each item the generator yields is
+        one event (dicts and lists as JSON), then `endStreamWith` tells the browser it is over.
+
+            async def updates():
+                async for price in prices():
+                    yield {'price': price}
+
+            return response().eventStream(updates())
+        """
+        sent = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no", **(headers or {})}
+        return StreamedResponse(_events(content, event, endStreamWith), 200, sent, "text/event-stream")
 
 
 class Redirector:
@@ -119,6 +173,20 @@ def response(content: Any = None, status: int = 200, headers: dict | None = None
     if isinstance(content, (dict, list)):
         return JSONResponse(content, status_code=status, headers=headers)
     return HTMLResponse("" if content is None else str(content), status_code=status, headers=headers)
+
+
+async def _events(content: Any, event: str, endStreamWith: str | None) -> Any:
+    import json
+
+    def message(data: Any) -> str:
+        text = data if isinstance(data, str) else json.dumps(data, default=str)
+        lines = "".join(f"data: {line}\n" for line in text.split("\n"))
+        return f"event: {event}\n{lines}\n"
+
+    async for item in _items(content):
+        yield message(item)
+    if endStreamWith is not None:
+        yield message(endStreamWith)
 
 
 def redirect(url: str | None = None, status: int = 302) -> Redirector:
