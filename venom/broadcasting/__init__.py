@@ -13,6 +13,10 @@
 routes/channels.py decides who may listen on a private or presence channel:
 
     Broadcast.channel('orders.{orderId}', lambda user, orderId: user.id == Order.findOrFail(orderId).user_id)
+    Broadcast.channel(Order, lambda user, order: user.id == order.user_id)
+
+A model that mixes in BroadcastsEvents broadcasts its own created, updated, deleted, trashed and
+restored events (venom/broadcasting/models.py).
 
 Drivers: `venom` (Venom's own websocket server, `venom broadcast:serve`), `pusher` (Pusher Channels),
 `log` and `null`. The venom server speaks the Pusher protocol, so Laravel Echo and pusher-js connect
@@ -38,9 +42,10 @@ from venom.contracts import ShouldBroadcast, ShouldBroadcastNow
 from venom.queue import Job
 
 __all__ = [
-    "Broadcast", "BroadcastException", "BroadcastFake", "BroadcastManager", "Channel", "InteractsWithSockets",
-    "PendingBroadcast", "PresenceChannel", "PrivateChannel", "ShouldBroadcast", "ShouldBroadcastNow", "broadcast",
-    "pusherAuthSignature", "socketSignature",
+    "Broadcast", "BroadcastException", "BroadcastFake", "BroadcastManager", "BroadcastableModelEventOccurred",
+    "BroadcastsEvents", "Channel", "InteractsWithSockets", "PendingBroadcast", "PresenceChannel", "PrivateChannel",
+    "ShouldBroadcast", "ShouldBroadcastNow", "broadcast", "modelChannel", "modelChannelRoute", "pusherAuthSignature",
+    "socketSignature",
 ]
 
 
@@ -51,11 +56,14 @@ class BroadcastException(RuntimeError):
 # Channels --------------------------------------------------------------------------------------------
 
 class Channel:
-    """A public channel: anyone may listen. Channel('orders')."""
+    """A public channel: anyone may listen. Channel('orders'). Given a model, the channel is the
+    model's own: PrivateChannel(order) is 'private-app.Models.Order.1'."""
 
     prefix = ""
 
-    def __init__(this, name: str) -> None:
+    def __init__(this, name: Any) -> None:
+        if not isinstance(name, str):
+            name = modelChannel(name)
         this.name = this.prefix + name if not name.startswith(this.prefix) else name
 
     def __str__(this) -> str:
@@ -84,7 +92,42 @@ class PresenceChannel(Channel):
 
 
 def _channelName(channel: Any) -> str:
+    if _isModel(channel):
+        return str(PrivateChannel(channel))
     return str(channel)
+
+
+# A model's own channel ---------------------------------------------------------------------------------
+
+def _isModel(value: Any) -> bool:
+    """A model row: asked of the class, because a model answers unknown attributes from its columns."""
+    return not isinstance(value, (str, Channel, type)) and _classDefines(type(value), "getKey")
+
+
+def _classDefines(cls: type, name: str) -> bool:
+    return any(name in vars(base) for base in cls.__mro__)
+
+
+def _modelPath(modelClass: type) -> str:
+    """app.Models.Order for the Order class in app/Models/Order.py, as Laravel's App.Models.Order."""
+    module = modelClass.__module__
+    return module if module.endswith("." + modelClass.__name__) else f"{module}.{modelClass.__name__}"
+
+
+def modelChannel(model: Any) -> str:
+    """The channel a model row broadcasts on: 'app.Models.Order.1'."""
+    if _classDefines(type(model), "broadcastChannel"):
+        return str(model.broadcastChannel())
+    return f"{_modelPath(type(model))}.{model.getKey()}"
+
+
+def modelChannelRoute(model: Any) -> str:
+    """The pattern that matches every row's channel: 'app.Models.Order.{order}'."""
+    modelClass = model if isinstance(model, type) else type(model)
+    if not isinstance(model, type) and _classDefines(modelClass, "broadcastChannelRoute"):
+        return str(model.broadcastChannelRoute())
+    name = modelClass.__name__
+    return f"{_modelPath(modelClass)}.{{{name[:1].lower() + name[1:]}}}"
 
 
 # Signatures (the Pusher protocol) ----------------------------------------------------------------------
@@ -208,11 +251,19 @@ class ChannelRegistry:
     def __init__(this) -> None:
         this.channels: list[tuple[str, re.Pattern, Callable[..., Any], dict[str, Any]]] = []
 
-    def channel(this, pattern: str, callback: Callable[..., Any] | type, options: dict[str, Any] | None = None) -> None:
-        """'orders.{orderId}' matches orders.7 and hands orderId='7' to the callback, after the user."""
+    def channel(this, pattern: Any, callback: Callable[..., Any] | type, options: dict[str, Any] | None = None) -> None:
+        """'orders.{orderId}' matches orders.7 and hands orderId='7' to the callback, after the user.
+        A model class stands for its own channel, and the callback receives the row: channel(Order, ...)."""
+        options = dict(options or {})
+        if not isinstance(pattern, str):
+            modelClass = pattern if isinstance(pattern, type) else type(pattern)
+            pattern = modelChannelRoute(pattern)
+            wildcard = re.search(r"\{(\w+)\}", pattern)
+            if wildcard:
+                options["bindings"] = {wildcard.group(1): modelClass}
         regex = re.escape(pattern)
         regex = re.sub(r"\\\{(\w+)\\\}", r"(?P<\1>[^.]+)", regex)
-        this.channels.append((pattern, re.compile(f"^{regex}$"), callback, options or {}))
+        this.channels.append((pattern, re.compile(f"^{regex}$"), callback, options))
 
     def match(this, name: str) -> tuple[Callable[..., Any], dict[str, str], dict[str, Any]] | None:
         for _pattern, regex, callback, options in this.channels:
@@ -225,10 +276,14 @@ class ChannelRegistry:
         this.channels = []
 
 
-def _callChannel(callback: Callable[..., Any] | type, user: Any, parameters: dict[str, str]) -> Any:
-    """Run a channel callback. A parameter type hinted with a model receives the model, looked up by key."""
+def _callChannel(callback: Callable[..., Any] | type, user: Any, parameters: dict[str, str],
+                 bindings: dict[str, type] | None = None) -> Any:
+    """Run a channel callback. A parameter type hinted with a model receives the model, looked up by
+    key, and so does the parameter of a channel that was registered with a model class."""
     if isinstance(callback, type):
         callback = callback().join
+    bindings = bindings or {}
+    keys = list(parameters)
     try:
         signature = inspect.signature(callback)
         hints = _hints(callback)
@@ -239,7 +294,8 @@ def _callChannel(callback: Callable[..., Any] | type, user: Any, parameters: dic
     values = list(parameters.values())
     for index, name in enumerate(names[1:]):
         value = parameters.get(name, values[index] if index < len(values) else None)
-        hint = hints.get(name)
+        placeholder = name if name in parameters else keys[index] if index < len(keys) else name
+        hint = hints.get(name) or bindings.get(placeholder)
         if isinstance(hint, type) and hasattr(hint, "find") and value is not None:
             model = hint.find(value)
             if model is None:
@@ -313,7 +369,7 @@ class BroadcastManager:
 
     # Channels
 
-    def channel(this, pattern: str, callback: Callable[..., Any] | type, guards: list[str] | None = None) -> None:
+    def channel(this, pattern: Any, callback: Callable[..., Any] | type, guards: list[str] | None = None) -> None:
         this.registry.channel(pattern, callback, {"guards": guards} if guards else None)
 
     def auth(this, request: Any) -> Any:
@@ -339,7 +395,7 @@ class BroadcastManager:
                 break
         if user is None:
             return response().json({"message": "Forbidden."}, 403)
-        result = _callChannel(callback, user, parameters)
+        result = _callChannel(callback, user, parameters, options.get("bindings"))
         if not result:
             return response().json({"message": "Forbidden."}, 403)
         settings = this._authSettings()
@@ -379,7 +435,7 @@ class BroadcastManager:
 
     def queue(this, event: Any, socketId: str | None = None) -> None:
         """Broadcast now (ShouldBroadcastNow, or a sync queue) or as a job on the queue."""
-        if this._fake is not None or isinstance(event, ShouldBroadcastNow):
+        if this._fake is not None or isinstance(event, ShouldBroadcastNow) or _broadcastsNow(event):
             this.event(event, socketId)
             return
         from venom.queue import Queue
@@ -436,6 +492,12 @@ def _label(event: Any) -> str:
     return event if isinstance(event, str) else event.__name__
 
 
+def _broadcastsNow(event: Any) -> bool:
+    """Laravel's shouldBroadcastNow(): an event may decide for itself to skip the queue."""
+    decide = getattr(event, "shouldBroadcastNow", None)
+    return bool(decide()) if callable(decide) else False
+
+
 manager = BroadcastManager()
 
 
@@ -445,7 +507,7 @@ class _BroadcastFacade:
     def __getattr__(this, name: str) -> Any:
         return getattr(manager, name)
 
-    def channel(this, pattern: str, callback: Callable[..., Any] | type, guards: list[str] | None = None) -> None:
+    def channel(this, pattern: Any, callback: Callable[..., Any] | type, guards: list[str] | None = None) -> None:
         manager.channel(pattern, callback, guards)
 
     def connection(this, name: str | None = None) -> Broadcaster:
@@ -504,6 +566,7 @@ class PendingBroadcast:
         this.socket: str | None = None
         this.connectionName: str | None = None
         this.sent = False
+        this.waitingForCommit = False
 
     def toOthers(this) -> "PendingBroadcast":
         this.socket = currentSocketId()
@@ -513,8 +576,20 @@ class PendingBroadcast:
         this.connectionName = connection
         return this
 
+    def afterCommit(this, connection: Any) -> "PendingBroadcast":
+        """Inside a transaction on this database connection, hold the broadcast until the commit.
+        A rollback drops it. With no transaction open it sends as usual."""
+        if not this.sent and connection.transactionLevel() > 0:
+            this.waitingForCommit = True
+            connection.afterCommit(this._committed)
+        return this
+
+    def _committed(this) -> None:
+        this.waitingForCommit = False
+        this.send()
+
     def send(this) -> None:
-        if this.sent:
+        if this.sent or this.waitingForCommit:
             return
         this.sent = True
         if this.connectionName:
@@ -587,3 +662,6 @@ def _asList(value: Any) -> list[Any]:
     if isinstance(value, (list, tuple, set)):
         return list(value)
     return [value]
+
+
+from venom.broadcasting.models import BroadcastableModelEventOccurred, BroadcastsEvents  # noqa: E402
