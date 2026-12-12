@@ -1,0 +1,13 @@
+from venom import Job
+from venom.queue.batching import Batchable
+
+
+class {{ class }}(Job, Batchable):
+    def __init__(this):
+        pass
+
+    async def handle(this):
+        """Execute the job, unless its batch was cancelled."""
+        if this.batch() is not None and this.batch().cancelled():
+            return
+        pass

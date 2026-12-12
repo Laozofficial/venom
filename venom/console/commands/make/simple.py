@@ -61,13 +61,15 @@ class MakePolicyCommand(GeneratorCommand):
 
 
 class MakeMiddlewareCommand(GeneratorCommand):
-    signature = "make:middleware {name : The name of the middleware} {--force : Overwrite if it exists}"
+    signature = ("make:middleware {name : The name of the middleware}"
+                 " {--sync : Write a sync middleware even though the project uses async}"
+                 " {--force : Overwrite if it exists}")
     description = "Create a new middleware class"
     type = "Middleware"
     kind = "middleware"
 
     def handle(this) -> int:
-        return 0 if this.writeClass(this.qualifyClass(this.argument("name")), "middleware.stub", {}) else 1
+        return 0 if this.writeClass(this.qualifyClass(this.argument("name")), this.asyncVersion("middleware.stub"), {}) else 1
 
 
 class MakeCommandCommand(GeneratorCommand):

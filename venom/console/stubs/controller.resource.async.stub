@@ -1,0 +1,39 @@
+from venom import ctx, public, redirect, view
+from {{ controllersModule }}.Controller import Controller
+
+
+class {{ class }}(Controller):
+    @public
+    async def index(this, request: ctx.Request):
+        """Display a listing of the resource."""
+        return view('{{ viewPrefix }}.index')
+
+    @public
+    async def create(this, request: ctx.Request):
+        """Show the form for creating a new resource."""
+        return view('{{ viewPrefix }}.create')
+
+    @public
+    async def store(this, request: ctx.Request):
+        """Store a newly created resource in storage."""
+        return redirect().to('/{{ viewPrefix }}')
+
+    @public
+    async def show(this, request: ctx.Request, {{ param }}):
+        """Display the specified resource."""
+        return view('{{ viewPrefix }}.show', {'{{ param }}': {{ param }}})
+
+    @public
+    async def edit(this, request: ctx.Request, {{ param }}):
+        """Show the form for editing the specified resource."""
+        return view('{{ viewPrefix }}.edit', {'{{ param }}': {{ param }}})
+
+    @public
+    async def update(this, request: ctx.Request, {{ param }}):
+        """Update the specified resource in storage."""
+        return redirect().to('/{{ viewPrefix }}')
+
+    @public
+    async def destroy(this, request: ctx.Request, {{ param }}):
+        """Remove the specified resource from storage."""
+        return redirect().to('/{{ viewPrefix }}')

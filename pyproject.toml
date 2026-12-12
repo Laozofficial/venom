@@ -119,6 +119,7 @@ serve = "venom.console.commands.serve:ServeCommand"
 "make:view" = "venom.console.commands.make.simple:MakeViewCommand"
 "lang:publish" = "venom.console.commands.publish:LangPublishCommand"
 "install:precognition" = "venom.console.commands.precognition:InstallPrecognitionCommand"
+"install:async" = "venom.console.commands.asynchronous:InstallAsyncCommand"
 
 [project.entry-points."venom.command_providers"]
 project = "venom.console.project:registerProjectCommands"

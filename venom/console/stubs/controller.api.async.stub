@@ -1,0 +1,35 @@
+from venom import ctx, public, response
+from {{ controllersModule }}.Controller import Controller
+
+
+class {{ class }}(Controller):
+    @public
+    async def index(this, request: ctx.Request):
+        """Display a listing of the resource."""
+        return []
+
+    @public
+    async def store(this, request: ctx.Request):
+        """Store a newly created resource in storage."""
+        data = request.validate({
+            # 'title': 'required|string|max:255',
+        })
+        return response().json(data, 201)
+
+    @public
+    async def show(this, request: ctx.Request, {{ param }}):
+        """Display the specified resource."""
+        return {'{{ param }}': {{ param }}}
+
+    @public
+    async def update(this, request: ctx.Request, {{ param }}):
+        """Update the specified resource in storage."""
+        data = request.validate({
+            # 'title': 'sometimes|string|max:255',
+        })
+        return {'{{ param }}': {{ param }}, **data}
+
+    @public
+    async def destroy(this, request: ctx.Request, {{ param }}):
+        """Remove the specified resource from storage."""
+        return response().noContent()

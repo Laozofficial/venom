@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import runpy
 from pathlib import Path
 
 from venom.console import Command
@@ -20,6 +21,19 @@ def stubPath(stub: str) -> Path:
     except NotAProject:
         return STUBS / stub
     return custom if custom.is_file() else STUBS / stub
+
+
+def projectUsesAsync(root: Path) -> bool:
+    """True once `venom install:async` has set the project up: config/async.py says enabled. It is
+    read from the file, as the make: commands run without booting the application."""
+    settings = root / "config" / "async.py"
+    if not settings.is_file():
+        return False
+    try:
+        values = runpy.run_path(str(settings)).get("config")
+    except Exception:  # noqa: BLE001  (a broken config file means sync classes, as before)
+        return False
+    return isinstance(values, dict) and bool(values.get("enabled"))
 
 
 def stubModules(root: Path) -> dict[str, str]:
@@ -74,6 +88,14 @@ class GeneratorCommand(Command):
         except PathsError as problem:
             this.fail(str(problem))
             raise
+
+    def writesAsync(this) -> bool:
+        """Async classes once the project uses async (install:async), unless --sync asks otherwise."""
+        return not this.option("sync") and projectUsesAsync(this.root())
+
+    def asyncVersion(this, stub: str) -> str:
+        """controller.api.stub becomes controller.api.async.stub when the class is written async."""
+        return stub[: -len(".stub")] + ".async.stub" if this.writesAsync() else stub
 
     def relativePath(this, path: Path) -> str:
         return path.relative_to(this.root()).as_posix()
