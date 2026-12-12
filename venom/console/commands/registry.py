@@ -25,6 +25,7 @@ FRAMEWORK_COMMANDS = {
     "make:scope": "venom.console.commands.make.more:MakeScopeCommand",
     "vendor:publish": "venom.console.commands.publish:VendorPublishCommand",
     "stub:publish": "venom.console.commands.publish:StubPublishCommand",
+    "test": "venom.console.commands.test:TestCommand",
 }
 
 

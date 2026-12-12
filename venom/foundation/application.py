@@ -64,6 +64,8 @@ class Application:
                                         "channels": "routes/channels.py", "health": "/up", "apiPrefix": "api",
                                         "then": None}
         this._usingCachedRoutes = False
+        # Called with the app once the config is read, before anything is built from it
+        this._afterLoadingConfig: list[Any] = []
         this._registerDefaultMiddleware()
         _current = this
 
@@ -201,6 +203,8 @@ class Application:
         if not loadFromCache(this.getCachedConfigPath()):
             loadDefaults()
             loadFromFolder(this.configPath())
+        for callback in this._afterLoadingConfig:
+            callback(this)
         if str(this.basePath) not in sys.path:
             sys.path.insert(0, str(this.basePath))
         this._forgetOtherProjects()

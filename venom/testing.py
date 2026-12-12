@@ -7,7 +7,8 @@
 Besides the HTTP helpers, TestCase has the database assertions (assertDatabaseHas and the rest),
 this.seed(), this.artisan(...) with expectsQuestion and assertExitCode, this.mock/partialMock/spy,
 time travel (this.travel(5).minutes(), freezeTime) and the auth assertions. Exceptions.fake()
-records reported exceptions.
+records reported exceptions. Under `venom test --parallel` each process gets its own test database
+(ParallelTesting).
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from unittest import mock as mockLibrary
 from starlette.testclient import TestClient
 
 from venom.prompts import Prompt
+from venom.support.parallel_testing import ParallelTesting
 from venom.support.project import projectApplication
 
 
@@ -726,10 +728,16 @@ class TestCase(unittest.TestCase):
         # A new app from bootstrap/app.py for every test, as Laravel's createApplication() does.
         # Reusing one booted app would keep the first test's config, database included.
         this.app = projectApplication(Path.cwd(), fresh=True)
+        # In a parallel run this process has a database of its own (ParallelTesting)
+        this.app._afterLoadingConfig.append(ParallelTesting.useTestDatabase)
         this.client = TestClient(this.app.asgi(), raise_server_exceptions=False)
         this._headers: dict[str, str] = {}
         this._pendingCommands: list[PendingCommand] = []
         this.addCleanup(this._afterTest)
+        ParallelTesting.callSetUpProcessCallbacks()
+        ParallelTesting.setUpNewTestDatabases(this.app)
+        ParallelTesting.callSetUpTestCaseCallbacks(this)
+        this.addCleanup(ParallelTesting.callTearDownTestCaseCallbacks, this)
         if isinstance(this, RefreshDatabase):
             this.refreshDatabase()
         if isinstance(this, DatabaseTransactions):
@@ -1204,5 +1212,5 @@ def _callWithNow(callback: Callable[..., Any]) -> Any:
     return callback(Carbon.now()) if wantsNow else callback()
 
 
-__all__ = ["DatabaseMigrations", "DatabaseTransactions", "Exceptions", "ExceptionsFake", "PendingCommand", "RefreshDatabase",
-           "TestCase", "TestResponse", "Traveller", "answeringOutput"]
+__all__ = ["DatabaseMigrations", "DatabaseTransactions", "Exceptions", "ExceptionsFake", "ParallelTesting", "PendingCommand",
+           "RefreshDatabase", "TestCase", "TestResponse", "Traveller", "answeringOutput"]

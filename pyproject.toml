@@ -41,9 +41,11 @@ all = ["venom-orm[all]>=0.0.7,<0.1"]
 sqs = ["boto3>=1.26"]
 dynamodb = ["boto3>=1.26"]
 sftp = ["paramiko>=3"]
+# venom test --parallel
+parallel = ["pytest-xdist>=3"]
 # The QR code on the two-factor settings page
 two-factor = ["segno>=1.5"]
-dev = ["pytest>=8", "ruff>=0.6", "httpx>=0.27", "venom-orm>=0.0.7,<0.1"]
+dev = ["pytest>=8", "pytest-xdist>=3", "ruff>=0.6", "httpx>=0.27", "venom-orm>=0.0.7,<0.1"]
 
 [project.entry-points."venom.commands"]
 about = "venom.console.commands.about:AboutCommand"

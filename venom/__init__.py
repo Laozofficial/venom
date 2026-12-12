@@ -165,6 +165,7 @@ _ORM_NAMES = {
 
 # Batches, job middleware, Slack and Vonage notifications, and the console progress bar.
 from venom.console.prompts import ProgressBar
+from venom.support.parallel_testing import ParallelTesting
 from venom.contracts import ShouldBeEncrypted
 from venom.notifications.channels import SlackMessage, VonageMessage
 from venom.queue import QueueBusy
@@ -344,6 +345,6 @@ __all__ = [
     "Cookie", "DiagnosingHealth", "EncryptCookies", "Exceptions", "HandleCors", "InvalidSignatureException",
     "Lottery", "PreventRequestsDuringMaintenance", "URL", "ValidateSignature", "report_if", "report_unless",
     # Queues, notifications and console parity
-    "Batch", "Batchable", "PendingBatch", "ProgressBar", "QueueBusy", "RateLimited", "ShouldBeEncrypted", "Skip",
+    "Batch", "Batchable", "ParallelTesting", "PendingBatch", "ProgressBar", "QueueBusy", "RateLimited", "ShouldBeEncrypted", "Skip",
     "SkipIfBatchCancelled", "SlackMessage", "ThrottlesExceptions", "VonageMessage", "WithoutOverlapping",
 ]
