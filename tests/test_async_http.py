@@ -126,6 +126,11 @@ async def validated(request: ctx.Request):
     return {'saved': data}
 
 
+async def validatedOnAThread(request: ctx.Request):
+    data = await request.validateAsync({'title': 'required|min:3'})
+    return {'saved': data, 'thread': threading.current_thread().name}
+
+
 async def aborts(request: ctx.Request):
     abort(403, 'Not yours')
 
@@ -176,6 +181,7 @@ Route.get('/mixed', trail).middleware(SyncStamp, AsyncStamp, 'app.Http.Middlewar
 Route.get('/mixed-sync', syncTrail).middleware(AsyncStamp, SyncStamp, 'app.Http.Middleware.Stamps.AsyncWithParameters:editor')
 Route.get('/orders/{order}', showOrder)
 Route.post('/validated', validated)
+Route.post('/validated-async', validatedOnAThread)
 Route.get('/aborts', aborts)
 Route.get('/fails', fails)
 Route.get('/me', whoAmI).middleware(LogsIn)
@@ -255,6 +261,18 @@ def test_dependency_injection_and_route_model_binding(project):
     client = clientFor(project)
     assert client.get("/orders/7").json() == {"order": 7, "page": 1}
     assert client.get("/orders/404").status_code == 404
+
+
+def test_validate_async_checks_on_a_worker_thread_with_the_same_errors(project):
+    client = clientFor(project)
+    response = client.post("/validated-async", json={"title": "x"})
+    assert response.status_code == 422
+    assert "title" in response.json()["errors"]
+    saved = client.post("/validated-async", json={"title": "long enough"}).json()
+    assert saved["saved"] == {"title": "long enough"}
+    redirected = client.post("/validated-async", data={"title": "x"}, headers={"referer": "http://testserver/form"},
+                             follow_redirects=False)
+    assert redirected.status_code == 302
 
 
 def test_a_validation_error_is_a_422_or_a_redirect(project):

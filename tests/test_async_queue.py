@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import sys
 import threading
 
 import pytest
@@ -32,6 +33,16 @@ class PlainReport(Job):
 
 def remember(name):
     RAN.append(("closure", name))
+
+
+THIS_MODULE = sys.modules[__name__]
+
+
+@pytest.fixture(autouse=True)
+def keepThisModule(monkeypatch):
+    """Booting a test app forgets cached tests.* modules. Jobs are pickled by module path, so the
+    module that defines them must stay the one in sys.modules."""
+    monkeypatch.setitem(sys.modules, __name__, THIS_MODULE)
 
 
 @pytest.fixture(autouse=True)

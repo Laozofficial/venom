@@ -273,6 +273,21 @@ class Request:
             raise PrecognitionPassed()
         return Validator(this.all(), rules, messages, attributes).validate()
 
+    async def validateAsync(this, rules: dict[str, Any], messages: dict[str, str] | None = None,
+                            attributes: dict[str, str] | None = None) -> dict[str, Any]:
+        """validate() for an async action. Rules such as exists and unique query the database, so the
+        check runs on a worker thread and the event loop stays free."""
+        from venom.support.asynchronous import runSync
+
+        return await runSync(this.validate, rules, messages, attributes)
+
+    async def validateWithBagAsync(this, errorBag: str, rules: dict[str, Any], messages: dict[str, str] | None = None,
+                                   attributes: dict[str, str] | None = None) -> dict[str, Any]:
+        """validateWithBag() for an async action, on a worker thread."""
+        from venom.support.asynchronous import runSync
+
+        return await runSync(this.validateWithBag, errorBag, rules, messages, attributes)
+
     def validateWithBag(this, errorBag: str, rules: dict[str, Any], messages: dict[str, str] | None = None,
                         attributes: dict[str, str] | None = None) -> dict[str, Any]:
         from venom_validator import Validator
