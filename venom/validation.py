@@ -80,6 +80,10 @@ class FormRequest(Request):
         validator = this.getValidatorInstance()
         if validator.fails():
             this.failedValidation(validator)
+        if this.isPrecognitive() and this.header("precognition-validate-only") is not None:
+            from venom.http.precognition import PrecognitionPassed
+
+            raise PrecognitionPassed()
         this.passedValidation()
         return this
 
@@ -93,7 +97,12 @@ class FormRequest(Request):
 
     def getValidatorInstance(this) -> Validator:
         if this._validator is None:
-            validator = Validator(this.validationData(), this.rules(), this.messages(), this.attributeNames())
+            rules = this.rules()
+            if this.isPrecognitive():
+                from venom.http.precognition import precognitiveRules
+
+                rules = precognitiveRules(this, rules)
+            validator = Validator(this.validationData(), rules, this.messages(), this.attributeNames())
             if this.stopOnFirstFailure:
                 validator.stopOnFirstFailure()
             for callback in this.after() or []:

@@ -96,6 +96,10 @@ class TestResponse:
     def assertUnprocessable(this) -> "TestResponse":
         return this.assertStatus(422)
 
+    def assertSuccessfulPrecognition(this) -> "TestResponse":
+        this.assertNoContent()
+        return this.assertHeader("Precognition-Success", "true")
+
     def assertJsonValidationErrors(this, keys: str | list[str] | dict[str, str]) -> "TestResponse":
         errors = this.response.json().get("errors", {})
         wanted = keys if isinstance(keys, (list, dict)) else [keys]
@@ -975,6 +979,9 @@ class TestCase(unittest.TestCase):
 
     def withToken(this, token: str) -> "TestCase":
         return this.withHeaders({"Authorization": f"Bearer {token}"})
+
+    def withPrecognition(this) -> "TestCase":
+        return this.withHeader("Precognition", "true")
 
     def withCookie(this, name: str, value: str) -> "TestCase":
         """Send a cookie with the next requests, encrypted the way the app's EncryptCookies

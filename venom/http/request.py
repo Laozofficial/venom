@@ -46,7 +46,7 @@ class Request:
         return this.isApi() or "application/json" in this.header("accept", "") or this.isJson()
 
     def expectsJson(this) -> bool:
-        return this.wantsJson() or this.ajax()
+        return this.wantsJson() or this.ajax() or this.isPrecognitive()
 
     def isApi(this) -> bool:
         """True for a route from routes/api.py: its errors, redirects and validation failures answer in JSON."""
@@ -54,6 +54,13 @@ class Request:
 
     def ajax(this) -> bool:
         return this.header("x-requested-with", "").lower() == "xmlhttprequest"
+
+    def isAttemptingPrecognition(this) -> bool:
+        return this.header("precognition") == "true"
+
+    def isPrecognitive(this) -> bool:
+        """True on a route with the `precognitive` middleware when the request only asks to be validated."""
+        return bool(this.attributes.get("precognitive"))
 
     def is_(this, pattern: str) -> bool:
         """Laravel's is(); `is` is a Python keyword."""
@@ -259,10 +266,20 @@ class Request:
         ValidationException, which becomes 422 JSON or a redirect back with the errors."""
         from venom_validator import Validator
 
+        if this.isPrecognitive():
+            from venom.http.precognition import PrecognitionPassed, precognitiveRules
+
+            Validator(this.all(), precognitiveRules(this, rules), messages, attributes).validate()
+            raise PrecognitionPassed()
         return Validator(this.all(), rules, messages, attributes).validate()
 
     def validateWithBag(this, errorBag: str, rules: dict[str, Any], messages: dict[str, str] | None = None,
                         attributes: dict[str, str] | None = None) -> dict[str, Any]:
         from venom_validator import Validator
 
+        if this.isPrecognitive():
+            from venom.http.precognition import PrecognitionPassed, precognitiveRules
+
+            Validator(this.all(), precognitiveRules(this, rules), messages, attributes).validateWithBag(errorBag)
+            raise PrecognitionPassed()
         return Validator(this.all(), rules, messages, attributes).validateWithBag(errorBag)
