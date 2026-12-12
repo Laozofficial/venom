@@ -692,7 +692,10 @@ class Carbon(dt.datetime):
         return this.format("H:i:s")
 
     def toDateTimeString(this) -> str:
-        return this.format("Y-m-d H:i:s")
+        # Printed on every {{ $model->created_at }}, so it is built directly instead of going
+        # through the format reader one character at a time.
+        return (f"{this.year:04d}-{this.month:02d}-{this.day:02d} "
+                f"{this.hour:02d}:{this.minute:02d}:{this.second:02d}")
 
     def toDateTimeLocalString(this) -> str:
         return this.format("Y-m-d\\TH:i:s")

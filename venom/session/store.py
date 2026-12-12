@@ -5,11 +5,16 @@ from __future__ import annotations
 import json
 import random
 import secrets
+import os
+import threading
 import time
 from pathlib import Path
 from typing import Any
 
 from venom.http.cookies import Signer
+
+
+_sweeping = threading.Lock()
 
 
 class Session:
@@ -238,8 +243,15 @@ class FileSessionStore(SessionStore):
             return None
 
     def write(this, identifier: str, data: dict[str, Any]) -> None:
-        this.folder.mkdir(parents=True, exist_ok=True)
-        this._path(identifier).write_text(json.dumps(data, default=str), encoding="utf-8")
+        payload = json.dumps(data, default=str).encode("utf-8")
+        try:
+            with open(this._path(identifier), "wb") as file:
+                file.write(payload)
+        except FileNotFoundError:
+            # The folder is made on the first write, not asked about on every one
+            this.folder.mkdir(parents=True, exist_ok=True)
+            with open(this._path(identifier), "wb") as file:
+                file.write(payload)
 
     def destroy(this, identifier: str) -> None:
         this._path(identifier).unlink(missing_ok=True)
@@ -247,10 +259,23 @@ class FileSessionStore(SessionStore):
     def gc(this, lifetimeMinutes: int) -> None:
         if not this.folder.is_dir():
             return
-        limit = time.time() - lifetimeMinutes * 60
-        for file in this.folder.iterdir():
-            if file.is_file() and not file.name.startswith(".") and file.stat().st_mtime < limit:
-                file.unlink(missing_ok=True)
+        # One sweep at a time: on a busy site a second request must not walk the folder while
+        # the first is still at it. The one that finds a sweep running skips its turn.
+        if not _sweeping.acquire(blocking=False):
+            return
+        try:
+            limit = time.time() - lifetimeMinutes * 60
+            with os.scandir(this.folder) as entries:
+                for entry in entries:
+                    if entry.name.startswith("."):
+                        continue
+                    try:
+                        if entry.is_file() and entry.stat().st_mtime < limit:
+                            os.unlink(entry.path)
+                    except FileNotFoundError:
+                        continue  # another worker removed it first
+        finally:
+            _sweeping.release()
 
 
 class DatabaseSessionStore(SessionStore):
