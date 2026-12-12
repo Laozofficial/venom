@@ -979,11 +979,11 @@ class TestCase(unittest.TestCase):
     def withCookie(this, name: str, value: str) -> "TestCase":
         """Send a cookie with the next requests, encrypted the way the app's EncryptCookies
         middleware expects, as Laravel's withCookie does."""
-        this.client.cookies.set(name, _encryptTestCookie(name, str(value)))
+        this._setCookie(name, _encryptTestCookie(name, str(value)))
         return this
 
     def withUnencryptedCookie(this, name: str, value: str) -> "TestCase":
-        this.client.cookies.set(name, str(value))
+        this._setCookie(name, str(value))
         return this
 
     def withUnencryptedCookies(this, cookies: dict[str, str]) -> "TestCase":
@@ -1030,17 +1030,43 @@ class TestCase(unittest.TestCase):
         this.app._pipelines = {}
         return this
 
+    def _cookie(this, name: str) -> Any:
+        """The value of a cookie the test client holds, or None. A cookie a response set wins
+        over one the test set itself, because it is the newer of the two."""
+        held = [cookie for cookie in this.client.cookies.jar if cookie.name == name]
+        if not held:
+            return None
+        fromResponse = [cookie for cookie in held if cookie.domain]
+        return (fromResponse or held)[-1].value
+
+    def _setCookie(this, name: str, value: str) -> None:
+        """Give the test client a cookie, in place of every cookie it holds under that name.
+
+        A cookie set by a test has no domain, and one set by a response has the host as its
+        domain, so the client would otherwise hold both and refuse to read either."""
+        jar = this.client.cookies.jar
+        for cookie in [cookie for cookie in jar if cookie.name == name]:
+            jar.clear(cookie.domain, cookie.path, cookie.name)
+        this.client.cookies.set(name, value)
+
+    def _dropReplacedCookies(this) -> None:
+        """After a response: forget a cookie the test set once the response has set it again."""
+        jar = this.client.cookies.jar
+        fromResponse = {cookie.name for cookie in jar if cookie.domain}
+        for cookie in [cookie for cookie in jar if not cookie.domain and cookie.name in fromResponse]:
+            jar.clear(cookie.domain, cookie.path, cookie.name)
+
     def _testSession(this) -> Any:
         """The session the test client carries, started (a new one when it has none)."""
         from venom.session import Session
 
-        raw = this.client.cookies.get(this.app.sessions.cookieName)
+        raw = this._cookie(this.app.sessions.cookieName)
         identifier = this.app.sessions.signer.unsign(raw) if raw else None
         return Session(this.app.sessions.store(), identifier).start()
 
     def _saveTestSession(this, session: Any) -> None:
         session.save()
-        this.client.cookies.set(this.app.sessions.cookieName, this.app.sessions.cookieValue(session))
+        this._setCookie(this.app.sessions.cookieName, this.app.sessions.cookieValue(session))
 
     def actingAs(this, user: Any, guard: str | None = None) -> "TestCase":
         """Log a user in for the requests that follow, through the session cookie."""
@@ -1068,6 +1094,7 @@ class TestCase(unittest.TestCase):
         View.recorded = []
         try:
             response = request()
+            this._dropReplacedCookies()
             views = list(View.recorded)
         finally:
             View.recorded = None
@@ -1089,7 +1116,7 @@ class TestCase(unittest.TestCase):
 
     def _readSession(this) -> dict:
         """The session the last response left behind, read straight from its store."""
-        raw = this.client.cookies.get(this.app.sessions.cookieName)
+        raw = this._cookie(this.app.sessions.cookieName)
         if not raw or this.app.sessions is None:
             return {}
         identifier = this.app.sessions.signer.unsign(raw)

@@ -153,6 +153,18 @@ def test_auth_artisan_mocks_time_and_exceptions(project, monkeypatch):
             with this.assertRaises(AssertionError):
                 this.assertAuthenticatedAs(Member(8))
 
+        def test_switching_users_after_a_request(this):
+            # A response sets the session cookie again. Signing in as someone else afterwards,
+            # or adding to the session, must keep working with one session cookie
+            this.actingAs(Member(7))
+            this.get("/remember").assertSessionHas("seen", "yes")
+            this.actingAs(Member(8)).assertAuthenticatedAs(Member(8))
+            this.get("/remember").assertSessionHas("seen", "yes")
+            this.withSession({"step": 3}).actingAs(Member(9)).assertAuthenticatedAs(Member(9))
+            this.get("/remember").assertSessionHas("step", 3)
+            names = [cookie.name for cookie in this.client.cookies.jar]
+            assert names.count(this.app.sessions.cookieName) == 1
+
         def test_artisan(this):
             this.artisan("greet").expectsQuestion("What is your name?", "ada").expectsConfirmation("Shout?", "yes") \
                 .expectsOutput("Hello ADA").doesntExpectOutput("Hello ada").assertExitCode(0)
