@@ -10,6 +10,10 @@ A transport is one method:
             return SentMessage(message, 'pigeon-1')
 
 The HTTP transports go through `sendHttp(request)` so tests can replace it without a network.
+
+Every transport also has `sendAsync(message)` for async code. SMTP talks to the server through
+aiosmtplib when it is installed (`venom install:async`); every other transport, and SMTP without
+aiosmtplib, runs its send() on a worker thread, so the event loop is never held up.
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from venom.mail.message import Message, SentMessage
+from venom.support.asynchronous import runSync
 
 
 class TransportException(RuntimeError):
@@ -43,8 +48,22 @@ class Transport:
     def send(this, message: Message) -> SentMessage:
         raise NotImplementedError
 
+    async def sendAsync(this, message: Message) -> SentMessage:
+        """send() for async code. A transport with an async client overrides this; the rest run send()
+        on a worker thread."""
+        return await runSync(this.send, message)
+
     def __str__(this) -> str:
         return this.name
+
+
+async def sendWithTransportAsync(transport: Any, message: Message) -> SentMessage:
+    """transport.sendAsync(message), or for a transport of your own that is not a Transport, its
+    send() on a worker thread."""
+    sendAsync = getattr(transport, "sendAsync", None)
+    if sendAsync is not None:
+        return await sendAsync(message)
+    return await runSync(transport.send, message)
 
 
 # HTTP plumbing ----------------------------------------------------------------------------------------
@@ -124,10 +143,17 @@ class SmtpTransport(Transport):
             context.verify_mode = ssl.CERT_NONE
         return context
 
-    def send(this, message: Message) -> SentMessage:
+    def _recipients(this, message: Message) -> list[str]:
         recipients = [address.email for address in message.recipients()]
         if not recipients:
             raise TransportException("The message has no recipients.")
+        return recipients
+
+    def _failure(this, error: BaseException) -> TransportException:
+        return TransportException(f"SMTP delivery through {this.host}:{this.port} failed: {error}")
+
+    def send(this, message: Message) -> SentMessage:
+        recipients = this._recipients(message)
         try:
             if this.encryption == "ssl":
                 client = smtplib.SMTP_SSL(this.host, this.port, timeout=this.timeout, context=this._sslContext(),
@@ -143,7 +169,29 @@ class SmtpTransport(Transport):
                     client.login(str(this.username), str(this.password or ""))
                 client.sendmail(message.envelopeSender() or "", recipients, message.toBytes())
         except (smtplib.SMTPException, OSError) as error:
-            raise TransportException(f"SMTP delivery through {this.host}:{this.port} failed: {error}") from error
+            raise this._failure(error) from error
+        return SentMessage(message)
+
+    async def sendAsync(this, message: Message) -> SentMessage:
+        """On the event loop through aiosmtplib, with the same encryption rules as send(): ssl from the
+        start, tls by STARTTLS, and STARTTLS whenever the server offers it when nothing is set.
+        Without aiosmtplib, send() runs on a worker thread instead."""
+        try:
+            import aiosmtplib  # type: ignore[import-not-found]
+        except ImportError:
+            return await super().sendAsync(message)
+        recipients = this._recipients(message)
+        try:
+            await aiosmtplib.send(
+                message.toBytes(), sender=message.envelopeSender() or "", recipients=recipients,
+                hostname=this.host, port=this.port, timeout=this.timeout, local_hostname=this.localDomain,
+                use_tls=this.encryption == "ssl", start_tls=True if this.encryption == "tls" else (False if this.encryption == "ssl" else None),
+                tls_context=this._sslContext(),
+                username=str(this.username) if this.username else None,
+                password=str(this.password or "") if this.username else None,
+            )
+        except (getattr(aiosmtplib, "SMTPException", OSError), OSError) as error:
+            raise this._failure(error) from error
         return SentMessage(message)
 
 
@@ -208,6 +256,9 @@ class ArrayTransport(Transport):
         this._messages.append(message)
         return SentMessage(message)
 
+    async def sendAsync(this, message: Message) -> SentMessage:
+        return this.send(message)
+
     def messages(this) -> list[Message]:
         return list(this._messages)
 
@@ -225,17 +276,31 @@ class FailoverTransport(Transport):
         this.retryAfter = retryAfter
         this._deadUntil: dict[int, float] = {}
 
+    def _candidates(this) -> list[tuple[int, Transport]]:
+        """The transports to try, in order, leaving out the ones that failed recently."""
+        now = time.monotonic()
+        return [(position, transport) for position, transport in enumerate(this.transports) if this._deadUntil.get(position, 0) <= now]
+
+    def _markFailed(this, position: int, transport: Transport, error: BaseException, errors: list[str]) -> None:
+        errors.append(f"{transport}: {error}")
+        this._deadUntil[position] = time.monotonic() + this.retryAfter
+
     def send(this, message: Message) -> SentMessage:
         errors: list[str] = []
-        now = time.monotonic()
-        for position, transport in enumerate(this.transports):
-            if this._deadUntil.get(position, 0) > now:
-                continue
+        for position, transport in this._candidates():
             try:
                 return transport.send(message)
             except Exception as error:  # noqa: BLE001  (any failure means "try the next one")
-                errors.append(f"{transport}: {error}")
-                this._deadUntil[position] = now + this.retryAfter
+                this._markFailed(position, transport, error, errors)
+        raise TransportException("All mailers failed. " + " | ".join(errors))
+
+    async def sendAsync(this, message: Message) -> SentMessage:
+        errors: list[str] = []
+        for position, transport in this._candidates():
+            try:
+                return await sendWithTransportAsync(transport, message)
+            except Exception as error:  # noqa: BLE001
+                this._markFailed(position, transport, error, errors)
         raise TransportException("All mailers failed. " + " | ".join(errors))
 
 
@@ -248,19 +313,35 @@ class RoundRobinTransport(Transport):
         this._cursor = -1
         this._deadUntil: dict[int, float] = {}
 
-    def send(this, message: Message) -> SentMessage:
-        errors: list[str] = []
+    def _nextCandidates(this):
+        """Each transport once, starting after the last one used, leaving out the ones that failed recently."""
         now = time.monotonic()
         for _attempt in range(len(this.transports)):
             this._cursor = (this._cursor + 1) % len(this.transports)
             if this._deadUntil.get(this._cursor, 0) > now:
                 continue
-            transport = this.transports[this._cursor]
+            yield this._cursor, this.transports[this._cursor]
+
+    def _markFailed(this, position: int, transport: Transport, error: BaseException, errors: list[str]) -> None:
+        errors.append(f"{transport}: {error}")
+        this._deadUntil[position] = time.monotonic() + this.retryAfter
+
+    def send(this, message: Message) -> SentMessage:
+        errors: list[str] = []
+        for position, transport in this._nextCandidates():
             try:
                 return transport.send(message)
             except Exception as error:  # noqa: BLE001
-                errors.append(f"{transport}: {error}")
-                this._deadUntil[this._cursor] = now + this.retryAfter
+                this._markFailed(position, transport, error, errors)
+        raise TransportException("All mailers failed. " + " | ".join(errors))
+
+    async def sendAsync(this, message: Message) -> SentMessage:
+        errors: list[str] = []
+        for position, transport in this._nextCandidates():
+            try:
+                return await sendWithTransportAsync(transport, message)
+            except Exception as error:  # noqa: BLE001
+                this._markFailed(position, transport, error, errors)
         raise TransportException("All mailers failed. " + " | ".join(errors))
 
 
