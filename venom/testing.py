@@ -23,6 +23,7 @@ from unittest import mock as mockLibrary
 
 from starlette.testclient import TestClient
 
+from venom.prompts import Prompt
 from venom.support.project import projectApplication
 
 
@@ -398,7 +399,8 @@ class PendingCommand:
     def __init__(this, test: "TestCase | None", command: str, parameters: Any = None) -> None:
         this.command = command
         this.parameters = parameters
-        this.questions: list[tuple[str, Any]] = []
+        # (question, answer), or (question, answer, check) when the options offered are checked too
+        this.questions: list[tuple] = []
         this.expectedOutput: list[str] = []
         this.expectedContains: list[str] = []
         this.unexpectedOutput: list[str] = []
@@ -416,8 +418,37 @@ class PendingCommand:
         yes = answer is True or str(answer).lower() in ("yes", "y", "true", "1")
         return this.expectsQuestion(question, yes)
 
-    def expectsChoice(this, question: str, answer: Any, choices: list[str] | None = None) -> "PendingCommand":
-        return this.expectsQuestion(question, answer)
+    def expectsChoice(this, question: str, answer: Any, choices: list[str] | None = None,
+                      strict: bool = False) -> "PendingCommand":
+        """Answer a choice, select or multiselect. With choices, the options offered must be those
+        (in that order too when strict)."""
+        if choices is None:
+            return this.expectsQuestion(question, answer)
+
+        def offeredChoices(offered: Any) -> None:
+            shown = [str(option) for option in (offered or [])]
+            wanted = [str(choice) for choice in choices]
+            assert (shown == wanted) if strict else (sorted(shown) == sorted(wanted)), (
+                f"Question \"{question}\" has different options.\nExpected: {wanted}\nOffered: {shown}")
+
+        this.questions.append((question, answer, offeredChoices))
+        return this
+
+    def expectsSearch(this, question: str, answer: Any, search: str | None = None,
+                      answers: Any = None) -> "PendingCommand":
+        """Answer a search or multisearch. With search and answers, searching for that text must
+        offer those results."""
+        if search is None:
+            return this.expectsQuestion(question, answer)
+
+        def offeredResults(options: Any) -> None:
+            found = options(search) if callable(options) else options
+            assert found == answers, (
+                f"Searching \"{question}\" for \"{search}\" gave different results.\n"
+                f"Expected: {answers}\nOffered: {found}")
+
+        this.questions.append((question, answer, offeredResults))
+        return this
 
     def expectsOutput(this, line: str) -> "PendingCommand":
         this.expectedOutput.append(line)
@@ -450,10 +481,13 @@ class PendingCommand:
         if this.exitCode is not None:
             return this
         from venom.console.artisan import Artisan
+        from venom.prompts import usingOutput
 
         output = answeringOutput(this.questions)
         try:
-            this.exitCode = Artisan.call(this.command, this.parameters, output=output)
+            # Prompts called as functions (venom.prompts) inside the command are answered too
+            with usingOutput(output):
+                this.exitCode = Artisan.call(this.command, this.parameters, output=output)
         except AssertionError:
             raise
         except Exception as error:  # noqa: BLE001  (an unknown command or a CommandError fails, as on the CLI)
@@ -479,7 +513,7 @@ class PendingCommand:
         return this.outputText
 
 
-def answeringOutput(questions: list[tuple[str, Any]]) -> Any:
+def answeringOutput(questions: list[tuple]) -> Any:
     """A console output that answers each prompt from the test's expectations, by question text."""
     from venom_console.output import Output
 
@@ -489,15 +523,19 @@ def answeringOutput(questions: list[tuple[str, Any]]) -> Any:
             super().__init__(stream, stream, color=False)
             this.questions = list(questions)
 
-        def remaining(this) -> list[tuple[str, Any]]:
+        def remaining(this) -> list[tuple]:
             return list(this.questions)
 
-        def answer(this, question: str) -> Any:
-            for index, (expected, answer) in enumerate(this.questions):
-                if expected == question:
+        def answer(this, question: str, offered: Any = None) -> Any:
+            """The answer the test gave for this question. `offered` is what the prompt lets the
+            user pick from: its options, or the search function."""
+            for index, expectation in enumerate(this.questions):
+                if expectation[0] == question:
                     del this.questions[index]
                     this.line(question)
-                    return answer
+                    if len(expectation) > 2:
+                        expectation[2](offered)
+                    return expectation[1]
             raise AssertionError(f"Unexpected question \"{question}\" was asked.")
 
         def ask(this, question: str, default: str | None = None) -> str:
@@ -509,10 +547,10 @@ def answeringOutput(questions: list[tuple[str, Any]]) -> Any:
             return answer if isinstance(answer, bool) else str(answer).lower() in ("y", "yes", "true", "1")
 
         def choice(this, question: str, choices: Any, default: int = 0) -> str:
-            return this.answer(question)
+            return this.answer(question, choices)
 
         def choiceOf(this, question: str, choices: list[str], default: Any, multiple: bool) -> Any:
-            answer = this.answer(question)
+            answer = this.answer(question, choices)
             return [answer] if multiple and not isinstance(answer, list) else answer
 
         def secret(this, question: str) -> str:
@@ -707,6 +745,7 @@ class TestCase(unittest.TestCase):
         finally:
             Carbon.setTestNow(None)
             Exceptions.restore()
+            Prompt.restore()
 
     def refreshDatabase(this) -> None:
         """Drop every table, run every migration, and seed when the test class asks for it. The
