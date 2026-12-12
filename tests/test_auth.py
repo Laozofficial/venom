@@ -47,7 +47,10 @@ def test_make_auth_scaffolds_a_working_login_flow(project, console):
                          "app/Http/Controllers/Auth/RegisterController.py", "config/auth.py", "config/session.py",
                          "config/hashing.py", "resources/views/auth/login.fang.html", "resources/views/home.fang.html"):
         assert (project / relativePath).exists(), relativePath
-    assert "Auth.routes()" in (project / "routes/web.py").read_text(encoding="utf-8")
+    routes = (project / "routes/web.py").read_text(encoding="utf-8")
+    assert "Auth.routes()" in routes
+    assert "Route.view('/home', 'home').middleware('auth').name('home')" in routes
+    assert routes.startswith("from venom import Auth, Route\n")
     assert run(console, "migrate")[0] == 0
     write(project, ".env", (project / ".env").read_text(encoding="utf-8").replace("PBKDF2", "PBKDF2") + "PBKDF2_ITERATIONS=1000\n")
 
