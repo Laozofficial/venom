@@ -1,4 +1,4 @@
-"""vendor:publish and stub:publish."""
+"""vendor:publish, stub:publish and lang:publish."""
 
 from __future__ import annotations
 
@@ -107,4 +107,32 @@ class StubPublishCommand(Command):
         return 0
 
 
-__all__ = ["StubPublishCommand", "VendorPublishCommand"]
+class LangPublishCommand(Command):
+    signature = (
+        "lang:publish {--existing : Publish and overwrite only the files that have already been published}"
+        " {--force : Overwrite any existing files}"
+    )
+    description = "Publish all language files that are available for customization"
+
+    def handle(this) -> int:
+        from venom.translation import langPath, publishableFiles
+
+        try:
+            root = basePath()
+        except NotAProject as error:
+            this.fail(str(error))
+            raise
+        target = langPath(root) / "en"
+        for name, content in publishableFiles().items():
+            destination = target / name
+            if this.hasOption("existing") and not destination.exists():
+                continue
+            if destination.exists() and not (this.hasOption("force") or this.hasOption("existing")):
+                continue
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_text(content, encoding="utf-8", newline="\n")
+        this.info("Language files published successfully.")
+        return 0
+
+
+__all__ = ["LangPublishCommand", "StubPublishCommand", "VendorPublishCommand"]

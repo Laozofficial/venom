@@ -162,6 +162,30 @@ def validator(data: dict[str, Any] | None = None, rules: dict[str, Any] | None =
     return Validator(data or {}, rules or {}, messages, attributes)
 
 
+_translatedRules: set[str] = set()
+
+
+def useTranslatedMessages() -> None:
+    """Rule messages the application keeps in lang/<locale>/validation.py (venom lang:publish)
+    replace the validator's own. Runs at boot and again whenever the locale changes."""
+    from venom_validator.messages import MESSAGES
+
+    from venom.translation import Lang
+
+    translated: dict[str, Any] = {}
+    for rule, message in Lang.translator.ownLines("validation").items():
+        if rule in ("attributes", "custom"):
+            continue
+        builtIn = MESSAGES.get(rule)
+        translated[rule] = {**builtIn, **message} if isinstance(message, dict) and isinstance(builtIn, dict) else message
+    # A rule the previous locale translated and this one does not goes back to the built-in line
+    restored = {rule: MESSAGES[rule] for rule in _translatedRules - set(translated) if rule in MESSAGES}
+    if translated or restored:
+        Validator.messagesFrom({**restored, **translated})
+    _translatedRules.clear()
+    _translatedRules.update(translated)
+
+
 def bootValidation(app: Any) -> None:
     """Called at boot: exists and unique ask the application's database."""
     from venom.database import connectionResolver
@@ -169,4 +193,4 @@ def bootValidation(app: Any) -> None:
     Validator.useConnection(connectionResolver("The exists and unique rules"))
 
 
-__all__ = ["FormRequest", "bootValidation", "isFormRequest", "validator"]
+__all__ = ["FormRequest", "bootValidation", "isFormRequest", "useTranslatedMessages", "validator"]

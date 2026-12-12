@@ -258,9 +258,12 @@ class Application:
         ])
 
     def _configureTranslation(this) -> None:
-        from venom.translation import bootTranslation
+        from venom.translation import Lang, bootTranslation
+        from venom.validation import useTranslatedMessages
 
         bootTranslation(this)
+        Lang.translator.whenLocaleChanges(useTranslatedMessages)
+        useTranslatedMessages()
 
     def _configureEvents(this) -> None:
         from venom.events import bootEvents

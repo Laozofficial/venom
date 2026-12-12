@@ -17,6 +17,9 @@ import re
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+# The framework's own language files. `venom lang:publish` copies them into the application.
+BUILT_IN = Path(__file__).parent / "lang"
+
 
 class Translator:
     def __init__(this, path: Path | None = None, locale: str = "en", fallback: str | None = "en") -> None:
@@ -29,6 +32,7 @@ class Translator:
         this.jsonPaths: list[Path] = []
         this.namespaces: dict[str, Path] = {}
         this.missingHandler: Callable[[str, str, str], Any] | None = None
+        this.localeCallbacks: list[Callable[[], Any]] = []
 
     # Locale -------------------------------------------------------------------------------------------
 
@@ -39,6 +43,11 @@ class Translator:
         if re.search(r"[/\\]", locale):
             raise ValueError("Invalid characters present in locale.")
         this.locale = locale
+        for callback in this.localeCallbacks:
+            callback()
+
+    def whenLocaleChanges(this, callback: Callable[[], Any]) -> None:
+        this.localeCallbacks.append(callback)
 
     def getFallback(this) -> str | None:
         return this.fallback
@@ -102,15 +111,13 @@ class Translator:
         cacheKey = f"{namespace or '*'}::{locale}/{group}"
         if cacheKey in this.loaded:
             return this.loaded[cacheKey]
-        lines: dict[str, Any] | None = None
+        # The framework's lines first, so a file the application published wins line by line
+        lines: dict[str, Any] | None = None if namespace else builtInLines(locale, group)
         folder = this.namespaces.get(namespace) if namespace else this.path
         if folder is not None:
-            file = Path(folder) / locale / f"{group}.py"
-            lines = _loadPython(file)
-            if lines is None:
-                jsonFile = Path(folder) / locale / f"{group}.json"
-                if jsonFile.is_file():
-                    lines = json.loads(jsonFile.read_text(encoding="utf-8"))
+            own = _loadGroup(Path(folder), locale, group)
+            if own is not None:
+                lines = _overlay(lines or {}, own)
         if namespace and this.path is not None:
             override = _loadPython(Path(this.path) / "vendor" / namespace / locale / f"{group}.py")
             if override:
@@ -132,6 +139,18 @@ class Translator:
                 lines.update(json.loads(file.read_text(encoding="utf-8")))
         this.jsonLoaded[locale] = lines
         return lines
+
+    def ownLines(this, group: str) -> dict[str, Any]:
+        """What the application's own files give a group: the fallback locale's lines, then the
+        current locale's over them. The framework's built-in lines are left out."""
+        cacheKey = f"own::{this.locale}/{group}"
+        if cacheKey not in this.loaded:
+            lines: dict[str, Any] = {}
+            if this.path is not None:
+                for locale in dict.fromkeys([this.fallback or this.locale, this.locale]):
+                    lines = _overlay(lines, _loadGroup(Path(this.path), locale, group) or {})
+            this.loaded[cacheKey] = lines
+        return this.loaded[cacheKey]
 
     @staticmethod
     def _replace(line: Any, replace: dict[str, Any]) -> Any:
@@ -205,6 +224,63 @@ class Translator:
     def flush(this) -> None:
         this.loaded = {}
         this.jsonLoaded = {}
+
+
+def builtInLines(locale: str, group: str) -> dict[str, Any] | None:
+    """A group the framework ships. The validation messages are the validator's own."""
+    if locale == "en" and group == "validation":
+        from venom_validator.messages import MESSAGES
+
+        return dict(MESSAGES)
+    return _loadPython(BUILT_IN / locale / f"{group}.py")
+
+
+def publishableFiles() -> dict[str, str]:
+    """Name and content of each English language file `venom lang:publish` writes."""
+    files = {file.name: file.read_text(encoding="utf-8") for file in sorted((BUILT_IN / "en").glob("*.py"))}
+    files["validation.py"] = _validationFile()
+    return files
+
+
+def _validationFile() -> str:
+    from venom_validator.messages import MESSAGES
+
+    lines = ["# Validation messages, one per rule. A size rule (min, max, between...) has one per kind of value.",
+             "translations = {"]
+    for rule, message in MESSAGES.items():
+        if isinstance(message, dict):
+            lines.append(f"    {rule!r}: {{")
+            lines.extend(f"        {kind!r}: {text!r}," for kind, text in message.items())
+            lines.append("    },")
+        else:
+            lines.append(f"    {rule!r}: {message!r},")
+    lines.append("}")
+    return "\n".join(lines) + "\n"
+
+
+def langPath(root: Path) -> Path:
+    """The application's language folder: lang, or resources/lang in a project that only has that one."""
+    folder, legacy = root / "lang", root / "resources" / "lang"
+    return folder if folder.is_dir() or not legacy.is_dir() else legacy
+
+
+def _overlay(base: dict[str, Any], lines: dict[str, Any]) -> dict[str, Any]:
+    merged = dict(base)
+    for key, value in lines.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _overlay(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
+def _loadGroup(folder: Path, locale: str, group: str) -> dict[str, Any] | None:
+    lines = _loadPython(folder / locale / f"{group}.py")
+    if lines is None:
+        jsonFile = folder / locale / f"{group}.json"
+        if jsonFile.is_file():
+            lines = json.loads(jsonFile.read_text(encoding="utf-8"))
+    return lines
 
 
 def _loadPython(file: Path) -> dict[str, Any] | None:
@@ -315,10 +391,7 @@ def trans_choice(key: str, number: Any, replace: dict[str, Any] | None = None, l
 def bootTranslation(app: Any) -> None:
     from venom.support.config import config
 
-    folder = app.path("lang")
-    legacy = app.resourcePath("lang")
-    Lang.configure(folder if folder.is_dir() or not legacy.is_dir() else legacy,
-                   str(config("app.locale") or "en"), config("app.fallback_locale", "en"))
+    Lang.configure(langPath(app.path()), str(config("app.locale") or "en"), config("app.fallback_locale", "en"))
 
 
-__all__ = ["Lang", "LangFacade", "Translator", "__", "bootTranslation", "trans", "trans_choice"]
+__all__ = ["Lang", "LangFacade", "Translator", "__", "bootTranslation", "langPath", "publishableFiles", "trans", "trans_choice"]
