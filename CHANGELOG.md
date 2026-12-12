@@ -11,6 +11,22 @@ read and patched:
 
 ## [Unreleased]
 
+## [0.0.20] - 2026-12-12
+
+### Added
+
+- Precognition: live validation from the front end. The `precognitive` middleware answers a request sent with the `Precognition: true` header by validating it and stopping: `204` with `Precognition-Success: true` when it passes, the usual `422` JSON when it does not. `Precognition-Validate-Only` limits the check to the fields named. A FormRequest is validated without the action being entered. `request.isPrecognitive()` and `request.isAttemptingPrecognition()` are available, tests have `withPrecognition()` and `assertSuccessfulPrecognition()`, and `venom install:precognition` writes a small browser helper to `public/js/precognition.js`.
+- `venom lang:publish` copies the framework's language files (`auth`, `pagination`, `passwords`, `validation`) into `lang/en`, with `--existing` and `--force`. The framework now ships those lines itself, so `__('auth.failed')` works in a new application, and a line in your own file wins over the built-in one. Validation messages are read from `lang/<locale>/validation.py`.
+- Interactive prompts in `venom.prompts`, after Laravel Prompts: `text`, `textarea`, `password`, `confirm`, `select`, `multiselect`, `suggest`, `search`, `multisearch`, `pause`, `spin`, `progress`, `table`, `form` and the `note`, `info`, `warning`, `error`, `alert`, `intro` and `outro` messages. They are drawn in place on a terminal and fall back to plain questions without one. A command has `this.text`, `this.select`, `this.multiselect`, `this.suggest`, `this.search`, `this.spin` and the rest.
+- Tests answer the new prompts with `expectsQuestion`, `expectsConfirmation`, `expectsChoice` and the new `expectsSearch`. `Prompt.fake([...keys])` plays key presses.
+- `venom test` runs the application's tests, with `--filter` and `--stop-on-failure`. `venom test --parallel` runs them in several processes (`pip install "venom-framework[parallel]"`), each with a test database of its own, created and migrated on first use. `--processes=N` sets how many and `--recreate-databases` starts them afresh. `ParallelTesting` has `token()` and the `setUpProcess`, `setUpTestCase`, `setUpTestDatabase`, `tearDownTestCase` and `tearDownProcess` hooks.
+
+### Changed
+
+- `make:auth` and the starter kit write routes that only show a view with `Route.view()`.
+- The generated login and password controllers read their messages with `__()`, so a published `auth.py` or `passwords.py` changes them.
+- `expectsChoice(question, answer, choices)` checks that the choices offered are the ones listed, as Laravel does. Pass `strict=True` to check their order too.
+
 ## [0.0.19] - 2026-12-12
 
 ### Changed
