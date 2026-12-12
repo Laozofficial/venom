@@ -204,6 +204,14 @@ class Exceptions:
             except Exception:  # noqa: BLE001
                 pass
         logContext["exception"] = error
+        try:
+            from venom.foundation.errors import Solutions
+
+            likely = Solutions.find(error)
+            if likely is not None:
+                logContext["likely_problem"] = f"{likely.title}. {likely.solution}".strip()
+        except Exception:  # noqa: BLE001  (advice is a help, never a reason to lose the report)
+            pass
         level = next((name for kind, name in this.levels.items() if isinstance(error, kind)), "error")
         try:
             getattr(Log, level, Log.error)(f"{type(error).__name__}: {error}", logContext)

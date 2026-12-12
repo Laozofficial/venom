@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import html
 from typing import Any
 
 from venom_auth import AuthenticationException, AuthorizationException, OAuthError, TokenException
@@ -46,14 +45,24 @@ def renderException(request: Any, error: Exception) -> Response | None:
 def errorResponse(request: Any, status: int, message: str) -> Response:
     if request.expectsJson():
         return JSONResponse({"message": message}, status_code=status)
+    return statusResponse(status, message)
+
+
+def statusResponse(status: int, message: str = "", error: Any = None) -> Response:
+    """The HTML page for a status. The app's own resources/views/errors/<status>.fang.html is used
+    when it exists, as in Laravel; otherwise the framework's plain page."""
+    from venom.foundation.error_page import statusPage
+
     title = STATUS_TEXTS.get(status, "Error")
-    detail = html.escape(message) if message and message != title else ""
-    body = (f"<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>{status} {title}</title>"
-            f"<style>body{{font-family:system-ui,sans-serif;display:flex;min-height:100vh;align-items:center;justify-content:center;"
-            f"color:#333;margin:0}}main{{text-align:center}}h1{{font-weight:500;font-size:1.5rem}}span{{color:#999;margin-right:1rem;"
-            f"padding-right:1rem;border-right:1px solid #ddd}}p{{color:#666}}</style></head>"
-            f"<body><main><h1><span>{status}</span>{title}</h1>{f'<p>{detail}</p>' if detail else ''}</main></body></html>")
-    return HTMLResponse(body, status_code=status)
+    try:
+        from venom.view import view, viewExists
+
+        if viewExists(f"errors.{status}"):
+            page = view(f"errors.{status}", {"status": status, "title": title, "message": message or title, "exception": error})
+            return HTMLResponse(str(page), status_code=status)
+    except Exception:  # noqa: BLE001  (a broken error view must not turn one error into another)
+        pass
+    return HTMLResponse(statusPage(status, title, message if message != title else ""), status_code=status)
 
 
 

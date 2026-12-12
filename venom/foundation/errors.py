@@ -3,6 +3,7 @@
 With APP_DEBUG on, an unhandled exception renders a page that says, in plain English, what went wrong
 and how to fix it, then shows the stack with the project's own code open and the framework's frames
 folded away. API clients get the same as JSON. With APP_DEBUG off, visitors see a plain 500 page.
+The pages themselves are in venom.foundation.error_page.
 
 An exception can teach on its own by carrying `explanation`, `solution` and `docsUrl` attributes.
 Everything else goes through the Solutions registry, which knows the common beginner mistakes:
@@ -18,7 +19,6 @@ Everything else goes through the Solutions registry, which knows the common begi
 
 from __future__ import annotations
 
-import html
 import linecache
 import os
 import re
@@ -102,10 +102,58 @@ def _missingModule(error: BaseException) -> str:
     return getattr(error, "name", None) or ""
 
 
+# PHP functions people reach for in a template, and what to write in Fang, whose expressions are Python.
+PHP_FUNCTIONS = {
+    "implode": "', '.join(items)",
+    "explode": "text.split(',')",
+    "strlen": "len(text)",
+    "strtoupper": "text.upper()",
+    "strtolower": "text.lower()",
+    "ucfirst": "text.capitalize()",
+    "ucwords": "text.title()",
+    "trim": "text.strip()",
+    "str_replace": "text.replace('old', 'new')",
+    "substr": "text[start:end]",
+    "str_contains": "'needle' in text",
+    "str_starts_with": "text.startswith('prefix')",
+    "str_ends_with": "text.endswith('suffix')",
+    "in_array": "value in items",
+    "array_keys": "list(values.keys())",
+    "array_values": "list(values.values())",
+    "array_merge": "first + second",
+    "array_key_exists": "'key' in values",
+    "array_map": "[change(item) for item in items]",
+    "array_filter": "[item for item in items if item]",
+    "is_null": "value is None",
+    "is_array": "isinstance(value, list)",
+    "intval": "int(value)",
+    "floatval": "float(value)",
+    "strval": "str(value)",
+    "number_format": "f'{amount:,.2f}'",
+    "sprintf": "f'{name} has {total} posts'",
+    "json_encode": "the @json directive",
+    "date": "moment.format('Y-m-d')",
+    "nl2br": "{!! nl2br(e(text)) !!} is PHP: split the text into lines and print each in a <p> or with <br>",
+    "htmlspecialchars": "nothing: {{ }} already escapes what it prints",
+}
+
+
+def _undefinedName(error: BaseException) -> str:
+    """The name Python or Fang could not find, or an empty string."""
+    found = re.search(r"Undefined variable \$(\w+)", _message(error)) or re.search(r"name '(\w+)' is not defined", _message(error))
+    return found.group(1) if found else ""
+
+
 def _registerDefaults() -> None:
     def register(*args: Any, **kwargs: Any) -> None:
         Solutions.register(*args, builtIn=True, **kwargs)
 
+    register(lambda error: _undefinedName(error) in PHP_FUNCTIONS,
+             title=lambda error: f"{_undefinedName(error)}() is a PHP function",
+             explanation=lambda error: f"The code calls {_undefinedName(error)}(), which exists in PHP and not in Python. Fang templates look "
+                                       f"like Blade, but what goes inside {{{{ }}}} and the directives is Python.",
+             solution=lambda error: f"Write the Python for it: {PHP_FUNCTIONS[_undefinedName(error)]}. When it takes more than a short "
+                                    f"expression, prepare the value in the controller and pass it to the view.")
     register(lambda error: isinstance(error, ModuleNotFoundError) and _missingModule(error).startswith(("app.", "database.", "routes.", "config.")),
              title="A project file could not be imported",
              explanation=lambda error: f"Python looked for the module {_missingModule(error)} and found no file for it. Every dotted name "
@@ -219,6 +267,56 @@ def _registerDefaults() -> None:
              explanation="Something called itself until Python gave up. In a model this is often an accessor or event that saves the model again.",
              solution="Look for the repeating frame below; break the loop, or use saveQuietly() inside model events.")
 
+    # Python's everyday errors, last, so anything more specific above is found first
+    register(lambda error: isinstance(error, AttributeError) and "'NoneType' object has no attribute" in _message(error),
+             title="Something that was expected is None",
+             explanation="The code used a value as an object, and the value was None. Usually a lookup found nothing: Model.find() and "
+                         "first() return None for a missing row, request.user() returns None for a guest, and a dict's get() returns "
+                         "None for a missing key.",
+             solution="Check the value before using it, or ask for it in a way that fails clearly: findOrFail() and firstOrFail() answer "
+                      "404 for a missing row, and the auth middleware keeps guests out of the action.")
+    register(lambda error: isinstance(error, NameError),
+             title="A name is used that Python does not know",
+             explanation=lambda error: f"The code uses {_undefinedName(error) or 'a name'}, and nothing by that name was defined or imported "
+                                       f"where it runs.",
+             solution="Check the spelling and capitals, and that the name is imported at the top of the file. Inside a view, pass it "
+                      "from the controller.")
+    register(lambda error: isinstance(error, TypeError) and "object is not callable" in _message(error),
+             title="Something was called that is not a function",
+             explanation="Round brackets were put after a value that is not a function or a method. Often it is an attribute read as "
+                         "if it were a method, such as page.items() where page.items is already the list.",
+             solution="Remove the brackets, or check the name: a variable may have replaced a function of the same name.")
+    register(lambda error: isinstance(error, TypeError) and ("positional argument" in _message(error) or "unexpected keyword argument" in _message(error)
+             or "required positional" in _message(error)),
+             title="A function was called with the wrong arguments",
+             explanation="The call passes more, fewer or differently named arguments than the function accepts. For a controller action, "
+                         "the arguments must match the route's parameters by name.",
+             solution="Compare the call with the function's definition. For an action, name its parameters after the {parameters} in the "
+                      "route, and give optional ones a default.")
+    register(lambda error: isinstance(error, AttributeError),
+             title="The object has no such attribute",
+             explanation="The code read an attribute or called a method that the object does not have.",
+             solution="Check the spelling and capitals, and that the object is the kind you expect: print(type(value)) or dump(value) "
+                      "just before the failing line shows what it really is.")
+    register(lambda error: isinstance(error, IndexError),
+             title="The list is shorter than the code expects",
+             explanation="The code read a position in a list that is past its end, often the first item of an empty list.",
+             solution="Check the length first, or use a method that allows for nothing: collection.first() returns None for an empty "
+                      "collection.")
+    register(lambda error: isinstance(error, FileNotFoundError),
+             title="A file or folder is not there",
+             explanation=lambda error: f"The code opened {getattr(error, 'filename', None) or 'a path'}, and nothing exists at that path.",
+             solution="Check the path. Build paths from the project with basePath(), storagePath() and publicPath() so they do not depend "
+                      "on the folder the app was started from.")
+    register(lambda error: isinstance(error, PermissionError),
+             title="The app may not read or write that path",
+             explanation=lambda error: f"The operating system refused access to {getattr(error, 'filename', None) or 'a path'}.",
+             solution="Give the user that runs the app write access to storage/ and bootstrap/cache, and check nothing else holds the file open.")
+    register(lambda error: isinstance(error, ZeroDivisionError),
+             title="A number was divided by zero",
+             explanation="The divisor was zero when the line ran, often a count of rows that turned out to be empty.",
+             solution="Check for zero before dividing, and decide what the answer should be when there is nothing to divide by.")
+
 
 _registerDefaults()
 
@@ -249,10 +347,17 @@ def _libraryRoots() -> list[str]:
 
 
 def _projectRoot() -> str | None:
+    """The folder of the application that is running, or of the project the command was started in."""
+    try:
+        from venom.foundation.application import Application
+
+        return os.path.normcase(os.path.abspath(str(Application.current().basePath)))
+    except Exception:  # noqa: BLE001  (no application yet: fall back to the folder we are in)
+        pass
     try:
         from venom.support.project import basePath
 
-        return os.path.normcase(str(basePath()))
+        return os.path.normcase(os.path.abspath(str(basePath())))
     except Exception:  # noqa: BLE001
         return None
 
@@ -269,7 +374,7 @@ def collectFrames(error: BaseException, context: int = 6) -> list[Frame]:
         isApplication = isProject or (not isLibrary and not filename.startswith("<"))
         lineNumber = summary.lineno or 0
         code = []
-        if isApplication and lineNumber:
+        if lineNumber and not filename.startswith("<"):
             start = max(lineNumber - context, 1)
             for number in range(start, lineNumber + context + 1):
                 text = linecache.getline(filename, number)
@@ -277,12 +382,52 @@ def collectFrames(error: BaseException, context: int = 6) -> list[Frame]:
                     break
                 code.append((number, text.rstrip("\n")))
         frames.append(Frame(_displayPath(filename, project), lineNumber, summary.name, code, isApplication))
+    template = _templateFrame(error, project, context)
+    if template is not None:
+        frames.append(template)
     return frames
+
+
+def _templateFrame(error: BaseException, project: str | None, context: int) -> Frame | None:
+    """A frame for the Fang template an error came from, so the page shows the template's own lines.
+
+    A compiled template is not a file Python can show, so without this the stack would end in the framework."""
+    current: BaseException | None = error
+    seen = 0
+    while current is not None and seen < 8:
+        name, line = getattr(current, "view", None), getattr(current, "line", None)
+        if type(current).__name__ == "FangError" and isinstance(name, str) and isinstance(line, int):
+            try:
+                from venom.view import viewPath
+
+                path = viewPath(name)
+                lines = Path(path).read_text(encoding="utf-8").splitlines()
+            except Exception:  # noqa: BLE001  (a template that cannot be read is simply not shown)
+                return None
+            start = max(line - context, 1)
+            code = [(number, lines[number - 1]) for number in range(start, min(line + context, len(lines)) + 1)]
+            return Frame(_displayPath(str(path), project), line, "view", code, True)
+        current = current.__cause__ or current.__context__
+        seen += 1
+    return None
+
+
+def originOf(frames: list[Frame]) -> Frame | None:
+    """The frame to open first: the newest one in the project's own code, or the newest of all."""
+    return next((frame for frame in reversed(frames) if frame.isApplication), frames[-1] if frames else None)
 
 
 def _displayPath(filename: str, project: str | None) -> str:
     if project and os.path.normcase(os.path.abspath(filename)).startswith(project):
         return os.path.relpath(filename, project).replace("\\", "/")
+    try:
+        import venom
+
+        package = os.path.dirname(os.path.abspath(venom.__file__))
+        if os.path.normcase(os.path.abspath(filename)).startswith(os.path.normcase(package)):
+            return os.path.relpath(filename, os.path.dirname(package)).replace("\\", "/")
+    except Exception:  # noqa: BLE001
+        pass
     for marker in ("site-packages", "dist-packages"):
         if marker in filename:
             return filename.split(marker, 1)[1].lstrip("\\/").replace("\\", "/")
@@ -291,13 +436,10 @@ def _displayPath(filename: str, project: str | None) -> str:
 
 # Rendering ------------------------------------------------------------------------------------------
 
-_HIDDEN_HEADERS = {"cookie", "authorization", "proxy-authorization", "x-csrf-token", "x-xsrf-token", "x-api-key"}
-
-
 def errorPayload(error: BaseException, request: Any = None) -> dict[str, Any]:
     solution = Solutions.find(error)
     frames = collectFrames(error)
-    origin = next((frame for frame in reversed(frames) if frame.isApplication), frames[-1] if frames else None)
+    origin = originOf(frames)
     payload: dict[str, Any] = {
         "message": str(error) or type(error).__name__,
         "exception": f"{type(error).__module__}.{type(error).__qualname__}",
@@ -311,90 +453,7 @@ def errorPayload(error: BaseException, request: Any = None) -> dict[str, Any]:
     return payload
 
 
-def renderErrorPage(error: BaseException, request: Any = None) -> str:
-    solution = Solutions.find(error)
-    frames = collectFrames(error)
-    origin = next((frame for frame in reversed(frames) if frame.isApplication), None)
-    escape = html.escape
-    parts: list[str] = []
-    parts.append(f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{escape(type(error).__name__)}: {escape(_short(str(error)))}</title>
-<style>{_STYLES}</style></head><body><main>
-<header><p class="kind">{escape(type(error).__module__)}.<strong>{escape(type(error).__qualname__)}</strong></p>
-<h1>{escape(str(error) or type(error).__name__)}</h1>""")
-    if origin is not None:
-        parts.append(f'<p class="where">in <code>{escape(origin.file)}</code> at line <strong>{origin.line}</strong>, inside <code>{escape(origin.function)}()</code></p>')
-    if request is not None:
-        method = getattr(request, "method", "")
-        url = str(getattr(request, "url", "")) or getattr(request, "path", "")
-        parts.append(f'<p class="request">{escape(str(method))} <code>{escape(url)}</code></p>')
-    parts.append("</header>")
-    if solution is not None:
-        parts.append(f'<section class="solution"><h2>{escape(solution.title)}</h2><p>{escape(solution.explanation)}</p>'
-                     f'<p class="fix"><strong>How to fix it:</strong> {escape(solution.solution)}</p>')
-        if solution.command:
-            parts.append(f'<pre class="command">{escape(solution.command)}</pre>')
-        if solution.docsUrl:
-            parts.append(f'<p><a href="{escape(solution.docsUrl)}">Read more in the docs</a></p>')
-        parts.append("</section>")
-    parts.append('<section class="stack"><h2>Stack</h2>')
-    pendingLibrary: list[Frame] = []
+from venom.foundation.error_page import renderErrorPage, statusPage  # noqa: E402  (it builds on the names above)
 
-    def flushLibrary() -> None:
-        if not pendingLibrary:
-            return
-        label = f"{len(pendingLibrary)} framework frame{'s' if len(pendingLibrary) != 1 else ''}"
-        items = "".join(f"<li><code>{escape(frame.file)}:{frame.line}</code> in {escape(frame.function)}()</li>" for frame in pendingLibrary)
-        parts.append(f'<details class="library"><summary>{label}</summary><ul>{items}</ul></details>')
-        pendingLibrary.clear()
-
-    for frame in reversed(frames):
-        if not frame.isApplication:
-            pendingLibrary.append(frame)
-            continue
-        flushLibrary()
-        lines = "".join(
-            f'<span class="{"current" if number == frame.line else "line"}"><span class="number">{number}</span>{escape(text) or " "}</span>'
-            for number, text in frame.code)
-        parts.append(f'<article class="frame"><h3><code>{escape(frame.file)}</code> line {frame.line}, in {escape(frame.function)}()</h3>'
-                     f'<pre>{lines}</pre></article>')
-    flushLibrary()
-    parts.append("</section>")
-    if request is not None:
-        headers = getattr(request, "headers", {}) or {}
-        rows = "".join(f"<tr><th>{escape(str(key))}</th><td>{escape('(hidden)' if str(key).lower() in _HIDDEN_HEADERS else str(value))}</td></tr>"
-                       for key, value in headers.items())
-        parts.append(f'<section class="details"><h2>Request headers</h2><table>{rows}</table></section>')
-    chain = error.__cause__ or (error.__context__ if not error.__suppress_context__ else None)
-    if chain is not None:
-        parts.append(f'<section class="details"><h2>Caused by</h2><p><code>{escape(type(chain).__name__)}</code>: {escape(str(chain))}</p></section>')
-    parts.append('<footer>This page shows because APP_DEBUG is on. Turn it off in production: visitors then see a plain error page.</footer>'
-                 "</main></body></html>")
-    return "".join(parts)
-
-
-def _short(text: str, limit: int = 80) -> str:
-    return text if len(text) <= limit else text[: limit - 3] + "..."
-
-
-_STYLES = """
-*{box-sizing:border-box}body{margin:0;background:#f6f7fb;color:#1d2433;font:15px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}
-main{max-width:1080px;margin:0 auto;padding:32px 20px 64px}header{background:#fff;border:1px solid #e3e6ef;border-radius:12px;padding:24px 28px}
-.kind{margin:0 0 6px;color:#6b7385;font-size:13px}h1{margin:0;font-size:24px;line-height:1.3;color:#b42318;word-break:break-word}
-.where,.request{margin:10px 0 0;color:#4b5365}code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:13px}
-section{margin-top:20px}h2{font-size:16px;margin:0 0 10px}
-.solution{background:#ecfdf3;border:1px solid #abefc6;border-radius:12px;padding:20px 28px}.solution h2{color:#067647}
-.solution .fix{margin-bottom:0}.command{background:#0f172a;color:#e2e8f0;border-radius:8px;padding:10px 14px;margin:12px 0 0}
-.frame{background:#fff;border:1px solid #e3e6ef;border-radius:12px;margin-bottom:12px;overflow:hidden}
-.frame h3{margin:0;padding:10px 16px;font-size:13px;font-weight:600;background:#f9fafc;border-bottom:1px solid #e3e6ef}
-.frame pre{margin:0;padding:8px 0;overflow-x:auto;font:13px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace}
-.frame pre span.line,.frame pre span.current{display:block;padding:0 16px;white-space:pre}.frame pre span.current{background:#fef3f2;color:#912018}
-.number{display:inline-block;width:42px;color:#98a2b3;user-select:none}
-details.library{margin:0 0 12px;color:#6b7385}details.library summary{cursor:pointer;padding:6px 2px}details.library ul{margin:4px 0;padding-left:22px}
-.details table{width:100%;border-collapse:collapse;background:#fff;border:1px solid #e3e6ef;border-radius:12px;overflow:hidden}
-.details th,.details td{text-align:left;padding:6px 12px;border-bottom:1px solid #eef0f5;font-size:13px;vertical-align:top}.details th{width:220px;color:#4b5365}
-footer{margin-top:28px;color:#6b7385;font-size:13px}
-"""
-
-__all__ = ["Frame", "Solution", "SolutionRegistry", "Solutions", "collectFrames", "errorPayload", "renderErrorPage"]
+__all__ = ["Frame", "PHP_FUNCTIONS", "Solution", "SolutionRegistry", "Solutions", "collectFrames", "errorPayload", "originOf",
+           "renderErrorPage", "statusPage"]

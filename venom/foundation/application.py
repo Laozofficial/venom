@@ -584,7 +584,9 @@ class Application:
         if _wantsJson(incoming):
             response: Response = JSONResponse({"message": message}, status_code=status)
         else:
-            response = HTMLResponse(f"<h1>{status} {message}</h1>", status_code=status)
+            from venom.auth.errors import statusResponse
+
+            response = statusResponse(status, message, error)
         return this.exceptions.applyRespond(response, error, incoming)
 
     async def _serverError(this, incoming: StarletteRequest, error: Exception) -> Response:
@@ -606,7 +608,9 @@ class Application:
                 return PlainTextResponse(text, status_code=500)
         if wantsJson:
             return JSONResponse({"message": "Server Error"}, status_code=500)
-        return HTMLResponse("<h1>500 Server Error</h1>", status_code=500)
+        from venom.auth.errors import statusResponse
+
+        return statusResponse(500, "Server Error", error)
 
 
 def _wantsJson(incoming: StarletteRequest) -> bool:

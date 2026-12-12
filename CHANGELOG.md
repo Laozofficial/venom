@@ -11,6 +11,23 @@ read and patched:
 
 ## [Unreleased]
 
+## [0.0.18] - 2026-12-12
+
+### Added
+
+- The error page shown while `APP_DEBUG` is on has a new layout, close to Laravel's: the exception and its message at the top, the request beside a 500 badge, then the stack as a list of frames on the left with the source of the chosen frame on the right. Every frame can be opened, the framework's too. The page has a light and a dark look, and a "Copy as Markdown" button for pasting the error into an issue.
+- A "Likely problem" box sits under every error. It now also covers Python's everyday mistakes: a value that is `None`, a name that is not defined, a call with the wrong arguments, something called that is not a function, an attribute that does not exist, a list read past its end, a missing file, a refused path and a division by zero.
+- A PHP function in a Fang template, such as `implode()` or `strlen()`, is named for what it is, with the Python to write in its place.
+- An error inside a Fang template shows the template's own lines in the stack, with the failing line marked.
+- Your own error pages: `resources/views/errors/404.fang.html`, `500.fang.html` and so on are used when they exist, as in Laravel. They receive `status`, `title`, `message` and `exception`. A broken error view falls back to the built-in page.
+- The log entry of an unhandled exception carries a `likely_problem` line when Venom recognises the error, so the cause can be read in production, where the page says nothing.
+
+### Changed
+
+- With `APP_DEBUG` off, the 500 page and the router's 404 and 405 pages are the same plain "status | words" page the other HTTP errors already had, in place of a bare heading.
+- The address on the error page hides the values of secret-looking query fields (`password`, `token`, `key` and the like), and so does the query table.
+- File paths on the error page are relative to the application that is running, also when the server was started from another folder.
+
 ### Fixed
 
 - In tests, `actingAs`, `withSession` and `withCookie` work after a request has been made. A response sets the session cookie again, and the test client then held two cookies with one name and stopped with `CookieConflict`, so a test could not sign in as a second user. The test client now keeps one cookie per name.
