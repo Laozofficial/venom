@@ -97,6 +97,93 @@ def test_solutions_can_be_registered_and_payloads_built():
     assert payload["message"] == "I am a teapot"
 
 
+MORE_ROUTES = """
+from venom import Route, abort, view
+
+def noMember():
+    member = None
+    return {'name': member.name}
+
+Route.get('/tags', lambda: view('tags', {'tags': ['a', 'b']}))
+Route.get('/no-member', noMember)
+Route.get('/secret', lambda: 1 / 0)
+Route.get('/forbidden', lambda: abort(403))
+"""
+
+
+def useMoreRoutes(project, debug=True):
+    if not debug:
+        write(project, ".env", "APP_NAME=Testbed\nAPP_ENV=production\nAPP_DEBUG=false\nAPP_KEY=base64:dGVzdGtleXRlc3RrZXl0ZXN0a2V5dGVzdGtleTEyMzQ=\n")
+    write(project, "routes/web.py", MORE_ROUTES)
+    write(project, "resources/views/tags.fang.html", "<h1>Tags</h1>\n<p>{{ implode(', ', $tags) }}</p>\n")
+    return TestClient(Application(project).asgi(), raise_server_exceptions=False)
+
+
+def test_debug_page_names_the_likely_problem_for_everyday_mistakes(project):
+    client = useMoreRoutes(project)
+
+    # A PHP function in a template: the page says what to write, and shows the template's own line
+    tags = client.get("/tags").text
+    assert "Likely problem" in tags and "implode() is a PHP function" in tags and "&#x27;, &#x27;.join(items)" in tags
+    assert "resources/views/tags.fang.html" in tags and "{{ implode(&#x27;, &#x27;, $tags) }}" in tags
+    payload = client.get("/tags", headers={"Accept": "application/json"}).json()
+    assert payload["solution"]["title"] == "implode() is a PHP function" and payload["file"] == "resources/views/tags.fang.html"
+
+    member = client.get("/no-member").text
+    assert "Something that was expected is None" in member and "findOrFail()" in member
+    assert "return {&#x27;name&#x27;: member.name}" in member
+
+    # Every frame can be opened, the framework's too, and the error can be copied as Markdown
+    assert 'data-frame="0"' in member and "Copy as Markdown" in member and "# AttributeError" in member
+
+    # An error with no advice of its own still gets a place to start
+    assert "A number was divided by zero" in client.get("/secret").text
+
+
+def test_debug_page_hides_secrets_in_the_address(project):
+    client = useMoreRoutes(project)
+    page = client.get("/no-member?page=2&api_token=abc123&password=hunter2").text
+    assert "abc123" not in page and "hunter2" not in page
+    assert "api_token=(hidden)" in page and "page=2" in page
+
+
+def test_production_pages_say_the_status_and_nothing_else(project):
+    client = useMoreRoutes(project, debug=False)
+
+    failed = client.get("/secret")
+    assert failed.status_code == 500 and '<div class="code">500</div>' in failed.text and "Server Error" in failed.text
+    assert "division" not in failed.text and "routes/web.py" not in failed.text and "Likely problem" not in failed.text
+
+    missing = client.get("/nothing-here")
+    assert missing.status_code == 404 and '<div class="code">404</div>' in missing.text and "Not Found" in missing.text
+    forbidden = client.get("/forbidden")
+    assert forbidden.status_code == 403 and '<div class="code">403</div>' in forbidden.text
+
+
+def test_an_apps_own_error_views_are_used(project):
+    write(project, "resources/views/errors/404.fang.html", "<h1>Lost</h1><p>{{ $status }} {{ $title }}</p>\n")
+    write(project, "resources/views/errors/500.fang.html", "<h1>Our fault</h1><p>{{ $message }}</p>\n")
+    write(project, "resources/views/errors/403.fang.html", "{{ $nothing->here }}\n")
+    client = useMoreRoutes(project, debug=False)
+
+    missing = client.get("/nothing-here")
+    assert missing.status_code == 404 and "<h1>Lost</h1>" in missing.text and "404 Not Found" in missing.text
+    failed = client.get("/secret")
+    assert failed.status_code == 500 and "<h1>Our fault</h1>" in failed.text and "Server Error" in failed.text
+    # A broken error view falls back to the framework's page: one error never becomes another
+    forbidden = client.get("/forbidden")
+    assert forbidden.status_code == 403 and '<div class="code">403</div>' in forbidden.text
+    # JSON clients are not sent a page
+    assert client.get("/nothing-here", headers={"Accept": "application/json"}).json() == {"message": "Not Found"}
+
+
+def test_the_log_names_the_likely_problem(project):
+    client = useMoreRoutes(project, debug=False)
+    client.get("/no-member")
+    logged = "".join(path.read_text(encoding="utf-8") for path in (project / "storage" / "logs").glob("*.log"))
+    assert "NoneType" in logged and "Something that was expected is None" in logged
+
+
 def test_tinker_runs_code_inside_the_application(project, console):
     write(project, "config/database.py", "config = {'default': 'sqlite', 'connections': {'sqlite': {'driver': 'sqlite', 'database': 'database/database.sqlite'}}}\n")
     write(project, "app/Models/Note.py", "from venomorm import Model\n\nclass Note(Model):\n    table = 'notes'\n    fillable = ['body']\n")
