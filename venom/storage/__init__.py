@@ -11,6 +11,10 @@ MinIO, R2, Spaces and any S3 compatible endpoint), ftp, sftp (paramiko), scoped 
 a prefix), plus Storage.extend for one of your own. 'read-only': True makes any disk refuse writes.
 config/filesystems.py holds the disks; `venom storage:link` makes public/storage point at
 storage/app/public, and a local disk with `serve` set is also served by the app at its `url`.
+
+Async code uses the same methods with Async: `await Storage.disk('s3').putAsync(path, contents)`,
+`await Storage.getAsync(path)`. A local disk reads and writes through aiofiles (`venom install:async`);
+every other disk runs the sync method on a worker thread, so the event loop is never held up.
 """
 
 from __future__ import annotations
@@ -28,6 +32,8 @@ import uuid as uuidLibrary
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 from typing import Any, Callable, Iterable
+
+from venom.support.asynchronous import requirePackage, runSync
 
 
 class FileNotFoundException(FileNotFoundError):
@@ -70,6 +76,28 @@ def _hashName(file: Any, path: str = "") -> str:
         return file.hashName(path)
     name = Path(getattr(file, "name", "") or getattr(file, "filename", "") or "").suffix
     return f"{uuidLibrary.uuid4().hex}{name}"
+
+
+def _isUpload(contents: Any) -> bool:
+    """An UploadedFile: put() stores it under a hashed name, as Laravel's does."""
+    return hasattr(contents, "content") and callable(contents.content) and hasattr(contents, "hashName")
+
+
+def _fileTarget(path: str, file: Any, name: Any, options: Any) -> tuple[str, bytes, dict[str, Any]]:
+    """Where putFileAs() writes, the bytes it writes, and its options."""
+    if name is None or not isinstance(name, str):
+        options, name = name, _hashName(file)
+    target = _normalize(f"{path}/{name}") if path else _normalize(name)
+    data = _toBytes(file if not isinstance(file, (str, os.PathLike)) else Path(file))
+    return target, data, _options(options)
+
+
+def _prepended(existing: bytes | None, new: bytes, separator: str) -> bytes:
+    return new + (separator.encode() + existing if existing is not None else b"")
+
+
+def _appended(existing: bytes | None, new: bytes, separator: str) -> bytes:
+    return (existing + separator.encode() if existing is not None else b"") + new
 
 
 def _normalize(path: str | os.PathLike) -> str:
@@ -143,7 +171,7 @@ class Disk:
     def put(this, path: str, contents: Any, options: Any = None) -> bool | str:
         """put(path, contents). Given a directory and an UploadedFile it stores the file under a
         hashed name and returns that path, as Laravel's does."""
-        if hasattr(contents, "content") and callable(contents.content) and hasattr(contents, "hashName"):
+        if _isUpload(contents):
             return this.putFile(path, contents, options)
         return this.write(path, _toBytes(contents), _options(options))
 
@@ -159,21 +187,16 @@ class Disk:
         return this.putFileAs(path, file, _hashName(file), options)
 
     def putFileAs(this, path: str, file: Any, name: str | None = None, options: Any = None) -> str | bool:
-        if name is None or not isinstance(name, str):
-            options, name = name, _hashName(file)
-        target = _normalize(f"{path}/{name}") if path else _normalize(name)
-        data = _toBytes(file if not isinstance(file, (str, os.PathLike)) else Path(file))
-        return target if this.write(target, data, _options(options)) else False
+        target, data, settings = _fileTarget(path, file, name, options)
+        return target if this.write(target, data, settings) else False
 
     def prepend(this, path: str, data: str | bytes, separator: str = "\n") -> bool:
         existing = this.get(path) if this.exists(path) else None
-        new = _toBytes(data)
-        return this.write(path, new + (separator.encode() + existing if existing is not None else b""), {})
+        return this.write(path, _prepended(existing, _toBytes(data), separator), {})
 
     def append(this, path: str, data: str | bytes, separator: str = "\n") -> bool:
         existing = this.get(path) if this.exists(path) else None
-        new = _toBytes(data)
-        return this.write(path, (existing + separator.encode() if existing is not None else b"") + new, {})
+        return this.write(path, _appended(existing, _toBytes(data), separator), {})
 
     def delete(this, paths: str | Iterable[str]) -> bool:
         names = [paths] if isinstance(paths, str) else list(paths)
@@ -285,6 +308,29 @@ class Disk:
         return this
 
 
+# Async: every disk method that touches storage has an Async twin. On Disk it runs the sync method on
+# a worker thread, which is right for S3, FTP, SFTP and disks of your own; LocalDisk overrides the
+# ones that read or write file contents, to use aiofiles.
+
+_DISK_IO_METHODS = ["exists", "missing", "fileExists", "fileMissing", "directoryExists", "directoryMissing", "get", "getString",
+                    "json", "size", "lastModified", "mimeType", "checksum", "put", "write", "writeStream", "putFile", "putFileAs",
+                    "prepend", "append", "delete", "deleteOne", "copy", "move", "getVisibility", "setVisibility", "files",
+                    "allFiles", "directories", "allDirectories", "makeDirectory", "deleteDirectory", "temporaryUrl"]
+
+
+def _onWorkerThread(name: str) -> Callable:
+    async def method(this: Disk, *args: Any, **kwargs: Any) -> Any:
+        return await runSync(getattr(this, name), *args, **kwargs)
+
+    method.__name__ = method.__qualname__ = name + "Async"
+    method.__doc__ = f"{name}() for async code, on a worker thread."
+    return method
+
+
+for _name in _DISK_IO_METHODS:
+    setattr(Disk, _name + "Async", _onWorkerThread(_name))
+
+
 class LocalDisk(Disk):
     """A folder on this machine. The private disk is storage/app/private, the public one storage/app/public."""
 
@@ -315,10 +361,13 @@ class LocalDisk(Disk):
     def get(this, path: str) -> bytes | None:
         target = this._full(path)
         if not target.is_file():
-            if this.throws:
-                raise FileNotFoundException(f"File [{path}] does not exist on disk [{this.name}].")
-            return None
+            return this._missingFile(path)
         return target.read_bytes()
+
+    def _missingFile(this, path: str) -> None:
+        if this.throws:
+            raise FileNotFoundException(f"File [{path}] does not exist on disk [{this.name}].")
+        return None
 
     def size(this, path: str) -> int:
         return this._full(path).stat().st_size
@@ -332,13 +381,80 @@ class LocalDisk(Disk):
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
         except OSError as error:
-            if this.throws:
-                raise UnableToWriteFile(f"Unable to write file at [{path}]: {error}") from error
-            return False
+            return this._writeFailed(path, error)
+        return this._afterWrite(path, options)
+
+    def _writeFailed(this, path: str, error: OSError) -> bool:
+        if this.throws:
+            raise UnableToWriteFile(f"Unable to write file at [{path}]: {error}") from error
+        return False
+
+    def _afterWrite(this, path: str, options: dict[str, Any]) -> bool:
         visibility = options.get("visibility")
         if visibility:
             this.setVisibility(path, visibility)
         return True
+
+    # Async: file contents go through aiofiles; the rest (a stat, a listing, a copy) runs on a worker thread.
+
+    def _aiofiles(this) -> Any:
+        return requirePackage("aiofiles", "Async local disk files", "aiofiles")
+
+    async def getAsync(this, path: str) -> bytes | None:
+        aiofiles = this._aiofiles()
+        target = this._full(path)
+        if not target.is_file():
+            return this._missingFile(path)
+        async with aiofiles.open(target, "rb") as file:
+            return await file.read()
+
+    async def writeAsync(this, path: str, data: bytes, options: dict[str, Any]) -> bool:
+        aiofiles = this._aiofiles()
+        target = this._full(path)
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            async with aiofiles.open(target, "wb") as file:
+                await file.write(data)
+        except OSError as error:
+            return this._writeFailed(path, error)
+        return this._afterWrite(path, options)
+
+    async def putAsync(this, path: str, contents: Any, options: Any = None) -> bool | str:
+        if _isUpload(contents):
+            return await this.putFileAsync(path, contents, options)
+        return await this.writeAsync(path, _toBytes(contents), _options(options))
+
+    async def writeStreamAsync(this, path: str, stream: Any, options: Any = None) -> bool:
+        return await this.writeAsync(path, _toBytes(stream), _options(options))
+
+    async def putFileAsync(this, path: str, file: Any = None, options: Any = None) -> str | bool:
+        if file is None:
+            path, file = "", path
+        return await this.putFileAsAsync(path, file, _hashName(file), options)
+
+    async def putFileAsAsync(this, path: str, file: Any, name: str | None = None, options: Any = None) -> str | bool:
+        target, data, settings = _fileTarget(path, file, name, options)
+        return target if await this.writeAsync(target, data, settings) else False
+
+    async def getStringAsync(this, path: str, encoding: str = "utf-8") -> str | None:
+        data = await this.getAsync(path)
+        return None if data is None else data.decode(encoding)
+
+    async def jsonAsync(this, path: str) -> Any:
+        data = await this.getAsync(path)
+        return None if data is None else json.loads(data.decode("utf-8"))
+
+    async def checksumAsync(this, path: str, algorithm: str = "md5") -> str | None:
+        data = await this.getAsync(path)
+        return None if data is None else hashlib.new(algorithm, data).hexdigest()
+
+    async def prependAsync(this, path: str, data: str | bytes, separator: str = "\n") -> bool:
+        existing = await this.getAsync(path) if this.exists(path) else None
+        return await this.writeAsync(path, _prepended(existing, _toBytes(data), separator), {})
+
+    async def appendAsync(this, path: str, data: str | bytes, separator: str = "\n") -> bool:
+        existing = await this.getAsync(path) if this.exists(path) else None
+        return await this.writeAsync(path, _appended(existing, _toBytes(data), separator), {})
 
     def deleteOne(this, path: str) -> bool:
         target = this._full(path)
@@ -900,6 +1016,17 @@ for _name in ["exists", "missing", "fileExists", "fileMissing", "directoryExists
               "allDirectories", "makeDirectory", "deleteDirectory", "url", "temporaryUrl", "providesTemporaryUrls", "path",
               "response", "download", "assertExists", "assertMissing", "assertCount", "assertDirectoryEmpty", "assertDirectoryExists"]:
     setattr(StorageFacade, _name, _forward(_name))
+
+def _forwardAsync(name: str) -> Callable:
+    async def method(cls, *args: Any, **kwargs: Any) -> Any:
+        return await getattr(cls.manager.disk(), name)(*args, **kwargs)
+
+    method.__name__ = name
+    return classmethod(method)
+
+
+for _name in _DISK_IO_METHODS:
+    setattr(StorageFacade, _name + "Async", _forwardAsync(_name + "Async"))
 
 Storage = StorageFacade
 
