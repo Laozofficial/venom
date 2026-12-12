@@ -11,6 +11,12 @@ read and patched:
 
 ## [Unreleased]
 
+## [0.0.19] - 2026-12-12
+
+### Changed
+
+- The error pages are set in the Outfit font: the page shown with `APP_DEBUG` on, and the plain status pages visitors see. Source code and file paths stay in a monospace font. The font is loaded from Google Fonts; without a connection the pages use the system's own font.
+
 ## [0.0.18] - 2026-12-12
 
 ### Added

@@ -27,10 +27,14 @@ escape = html.escape
 
 # The visitor's page ---------------------------------------------------------------------------------
 
+# Outfit, from Google Fonts. Without a connection the page falls back to the system's own font.
+_FONT = ('<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>'
+         '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap">')
+
 _STATUS_STYLES = """
 *{box-sizing:border-box}html,body{height:100%}
 body{margin:0;display:flex;align-items:center;justify-content:center;background:#f8fafc;color:#64748b;
-font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
+font-family:Outfit,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
 main{display:flex;align-items:center;padding:24px;max-width:100%}
 .code{padding:0 18px 0 0;font-size:20px;letter-spacing:.05em;color:#475569;border-right:1px solid #cbd5e1}
 .words{padding:0 0 0 18px;font-size:16px;letter-spacing:.08em;text-transform:uppercase}
@@ -43,7 +47,7 @@ def statusPage(status: int, title: str, detail: str = "") -> str:
     """The plain page for an HTTP status: the code, a line, and the words that go with it."""
     extra = f'<span class="detail">{escape(detail)}</span>' if detail and detail != title else ""
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
-            f"<title>{status} {escape(title)}</title><style>{_STATUS_STYLES}</style></head>"
+            f"<title>{status} {escape(title)}</title>{_FONT}<style>{_STATUS_STYLES}</style></head>"
             f'<body><main><div class="code">{status}</div><div class="words">{escape(title)}{extra}</div></main></body></html>')
 
 
@@ -142,7 +146,7 @@ def renderErrorPage(error: BaseException, request: Any = None) -> str:
 
     parts: list[str] = [
         f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
-        f"<title>{escape(kind)}: {escape(title)}</title><style>{_STYLES}</style>"
+        f"<title>{escape(kind)}: {escape(title)}</title>{_FONT}<style>{_STYLES}</style>"
         f"<script>{_THEME_SCRIPT}</script></head><body>",
         '<nav class="bar"><span class="brand">Venom</span>',
         "".join(f'<span class="version">{escape(name)} <b>{escape(version)}</b></span>' for name, version in _versions()),
@@ -268,7 +272,7 @@ _STYLES = """
 html.dark{--page:#0b0f19;--card:#111827;--line:#1f2937;--ink:#f3f4f6;--soft:#9ca3af;--faint:#6b7280;--red:#f87171;--red-soft:#2a1215;
 --red-ink:#fecaca;--green:#4ade80;--green-soft:#0d2318;--green-line:#14532d;--code:#0f1623;--hover:#1a2233;--active:#3b1519;--bar:#111827}
 *{box-sizing:border-box}
-body{margin:0;background:var(--page);color:var(--ink);font:15px/1.6 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+body{margin:0;background:var(--page);color:var(--ink);font:15px/1.6 Outfit,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
 -webkit-font-smoothing:antialiased}
 code,pre,.file,.function,.url{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .bar{display:flex;align-items:center;gap:14px;padding:10px 24px;background:var(--bar);border-bottom:1px solid var(--line);font-size:13px;color:var(--soft)}

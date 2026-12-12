@@ -62,6 +62,7 @@ def test_debug_page_explains_the_error_and_shows_the_users_code(project):
     assert "The table does not exist yet" in text and "venom migrate" in text and "How to fix it:" in text
     assert "routes/web.py" in text and "return DB.table(&#x27;posts&#x27;).get()" in text
     assert "framework frame" in text and "APP_DEBUG is on" in text
+    assert "family=Outfit" in text and "font:15px/1.6 Outfit," in text
 
     custom = client.get("/custom").text
     assert "The payment was declined" in custom and "Ask for another card." in custom
@@ -156,6 +157,7 @@ def test_production_pages_say_the_status_and_nothing_else(project):
 
     missing = client.get("/nothing-here")
     assert missing.status_code == 404 and '<div class="code">404</div>' in missing.text and "Not Found" in missing.text
+    assert "family=Outfit" in missing.text and "font-family:Outfit," in missing.text
     forbidden = client.get("/forbidden")
     assert forbidden.status_code == 403 and '<div class="code">403</div>' in forbidden.text
 
