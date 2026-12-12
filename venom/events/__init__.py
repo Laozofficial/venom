@@ -16,6 +16,12 @@ Listeners in app/Listeners are discovered from the type hint on handle(); a prov
 dict registers more; a listener that inherits ShouldQueue runs on the queue. Model events reach
 the dispatcher as `eloquent.created: app.Models.Order` and through the model's `dispatchesEvents`.
 `Event.fake()` records dispatches with assertDispatched and friends.
+
+A listener may be `async def`. Async code dispatches with `await Event.dispatchAsync(event)` (or
+`await OrderShipped.dispatchAsync(order)`): async listeners are awaited, sync ones run on a worker
+thread. Plain dispatch() still runs an async listener when no event loop is running (a command, a
+queued job); inside async code it raises and points at dispatchAsync, as waiting there would stall
+the loop.
 """
 
 from __future__ import annotations
@@ -28,6 +34,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from venom.contracts import ShouldBroadcast, ShouldQueue
+from venom.support.asynchronous import isAsync, runAsync, runSync
 
 Listener = Callable[..., Any] | type
 
@@ -38,6 +45,10 @@ class Dispatchable:
     @classmethod
     def dispatch(cls, *args: Any, **kwargs: Any) -> list[Any]:
         return Event.dispatch(cls(*args, **kwargs))
+
+    @classmethod
+    async def dispatchAsync(cls, *args: Any, **kwargs: Any) -> list[Any]:
+        return await Event.dispatchAsync(cls(*args, **kwargs))
 
     @classmethod
     def dispatchIf(cls, condition: Any, *args: Any, **kwargs: Any) -> list[Any] | None:
@@ -131,24 +142,61 @@ class Dispatcher:
     # Dispatching ------------------------------------------------------------------------------------
 
     def dispatch(this, event: Any, payload: Any = None, halt: bool = False) -> Any:
-        if this._fake is not None and this._fake.shouldFake(event):
-            this._fake.record(event, payload)
+        if this._faked(event, payload):
             return None if halt else []
         name = eventName(event)
         if isinstance(event, ShouldBroadcast):
             # Laravel broadcasts before the listeners run, so a listener that fails does not stop it
-            from venom.broadcasting import manager as broadcaster
-
-            broadcaster.queue(event)
-        responses: list[Any] = []
+            this._broadcast(event)
+        responses = _Responses(halt)
         for listener, wildcard in this._listenersWithKind(event):
             response = this._call(listener, name, event, payload, wildcard)
-            if halt and response is not None:
-                return response
-            if response is False:
+            if inspect.isawaitable(response):
+                response = _awaitFromSyncCode(response, name, listener)
+            if responses.stopAfter(response):
                 break
-            responses.append(response)
-        return None if halt else responses
+        return responses.result()
+
+    async def dispatchAsync(this, event: Any, payload: Any = None, halt: bool = False) -> Any:
+        """dispatch() for async code: async listeners are awaited, sync ones run on a worker thread,
+        in the order they were registered. Fakes, halting and a False that stops the rest work the same."""
+        if this._faked(event, payload):
+            return None if halt else []
+        name = eventName(event)
+        if isinstance(event, ShouldBroadcast):
+            await runSync(this._broadcast, event)
+        responses = _Responses(halt)
+        for listener, wildcard in this._listenersWithKind(event):
+            if _isAsyncListener(listener):
+                response = this._call(listener, name, event, payload, wildcard)
+            else:
+                response = await runSync(this._call, listener, name, event, payload, wildcard)
+            if inspect.isawaitable(response):
+                response = await response
+            if responses.stopAfter(response):
+                break
+        return responses.result()
+
+    def _faked(this, event: Any, payload: Any) -> bool:
+        if this._fake is not None and this._fake.shouldFake(event):
+            this._fake.record(event, payload)
+            return True
+        return False
+
+    @staticmethod
+    def _broadcast(event: Any) -> None:
+        from venom.broadcasting import manager as broadcaster
+
+        broadcaster.queue(event)
+
+    async def untilAsync(this, event: Any, payload: Any = None) -> Any:
+        return await this.dispatchAsync(event, payload, halt=True)
+
+    async def dispatchIfAsync(this, condition: Any, event: Any, payload: Any = None) -> Any:
+        return await this.dispatchAsync(event, payload) if condition else None
+
+    async def dispatchUnlessAsync(this, condition: Any, event: Any, payload: Any = None) -> Any:
+        return None if condition else await this.dispatchAsync(event, payload)
 
     def until(this, event: Any, payload: Any = None) -> Any:
         return this.dispatch(event, payload, halt=True)
@@ -193,6 +241,59 @@ class Dispatcher:
 
     def restore(this) -> None:
         this._fake = None
+
+
+class _Responses:
+    """What the listeners answered: the list dispatch() returns, or with halt the first answer that is not None."""
+
+    _nothing = object()
+
+    def __init__(this, halt: bool) -> None:
+        this.halt = halt
+        this.items: list[Any] = []
+        this.halted: Any = this._nothing
+
+    def stopAfter(this, response: Any) -> bool:
+        """Take one listener's answer; True when the rest must not run."""
+        if this.halt and response is not None:
+            this.halted = response
+            return True
+        if response is False:
+            return True
+        this.items.append(response)
+        return False
+
+    def result(this) -> Any:
+        if this.halted is not this._nothing:
+            return this.halted
+        return None if this.halt else this.items
+
+
+def _isAsyncListener(listener: Listener) -> bool:
+    """An async def function, or a class whose handle() is async def. A queued listener is pushed, not run."""
+    if isinstance(listener, str):
+        try:
+            listener = _importListener(listener)
+        except Exception:  # noqa: BLE001 - the dispatch reports the import error itself
+            return False
+    if isinstance(listener, type):
+        if issubclass(listener, ShouldQueue):
+            return False
+        return isAsync(getattr(listener, "handle", None) or getattr(listener, "__call__", None))
+    return isAsync(listener)
+
+
+def _awaitFromSyncCode(awaitable: Any, name: str, listener: Listener) -> Any:
+    """An async listener reached by a plain dispatch(): run it when no event loop is running, and say
+    what to do instead when one is (waiting here would stall it)."""
+    try:
+        return runAsync(awaitable)
+    except RuntimeError as error:
+        if "inside async code" not in str(error):
+            raise
+        listenerName = getattr(listener, "__qualname__", None) or type(listener).__name__
+        raise RuntimeError(f"The [{name}] event has an async listener ({listenerName}), and it was dispatched with dispatch() "
+                           f"inside async code. Use `await Event.dispatchAsync(event)` there instead.") from None
 
 
 def _invoke(handler: Callable, arguments: list[Any]) -> Any:
@@ -339,8 +440,24 @@ class EventFacade:
         return cls.dispatcher.dispatch(event, payload)
 
     @classmethod
+    async def dispatchAsync(cls, event: Any, payload: Any = None) -> Any:
+        return await cls.dispatcher.dispatchAsync(event, payload)
+
+    @classmethod
     def until(cls, event: Any, payload: Any = None) -> Any:
         return cls.dispatcher.until(event, payload)
+
+    @classmethod
+    async def untilAsync(cls, event: Any, payload: Any = None) -> Any:
+        return await cls.dispatcher.untilAsync(event, payload)
+
+    @classmethod
+    async def dispatchIfAsync(cls, condition: Any, event: Any, payload: Any = None) -> Any:
+        return await cls.dispatcher.dispatchIfAsync(condition, event, payload)
+
+    @classmethod
+    async def dispatchUnlessAsync(cls, condition: Any, event: Any, payload: Any = None) -> Any:
+        return await cls.dispatcher.dispatchUnlessAsync(condition, event, payload)
 
     @classmethod
     def dispatchIf(cls, condition: Any, event: Any, payload: Any = None) -> Any:
@@ -426,6 +543,11 @@ def event(target: Any, payload: Any = None) -> Any:
     return Event.dispatch(target, payload)
 
 
+async def eventAsync(target: Any, payload: Any = None) -> Any:
+    """`await eventAsync(OrderShipped(order))`: the helper for async code."""
+    return await Event.dispatchAsync(target, payload)
+
+
 # Discovery and boot -------------------------------------------------------------------------------------
 
 def discoverListeners(folder: Path, packageName: str = "app.Listeners") -> int:
@@ -473,4 +595,4 @@ def discoverForApplication(app: Any) -> None:
 
 
 __all__ = ["Dispatchable", "Dispatcher", "Event", "EventFacade", "EventFake", "bootEvents",
-           "discoverForApplication", "discoverListeners", "event", "eventName", "registerProviderListeners"]
+           "discoverForApplication", "discoverListeners", "event", "eventAsync", "eventName", "registerProviderListeners"]
