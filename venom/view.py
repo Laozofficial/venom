@@ -89,6 +89,25 @@ def setViewPaths(paths: list[Path], cachePath: Path | None = None) -> None:
     # Forget what was compiled for the previous paths; the files on disk stay until view:clear
     Fang._compiled.clear()
     Fang._strings.clear()
+    Fang._byName.clear()
+    Fang.watchFiles = _watchesViewFiles(cachePath)
+
+
+VIEWS_CACHED_MARKER = '.cached'
+
+
+def _watchesViewFiles(cachePath: Path | None) -> bool:
+    """Whether a template is checked for changes on every render. `venom view:cache` (part of
+    `venom optimize`) leaves a marker; while it is there templates are read once per process and
+    served from memory, as cached config and routes are. `venom view:clear` removes the marker.
+    With APP_DEBUG on, templates are always checked, so an edit shows at once while developing.
+    config('view.check_timestamps') overrides all of it, both ways."""
+    explicit = config('view.check_timestamps')
+    if explicit is not None:
+        return bool(explicit)
+    if config('app.debug'):
+        return True
+    return not (cachePath is not None and (Path(cachePath) / VIEWS_CACHED_MARKER).exists())
 
 
 def viewPath(name: str) -> Path:

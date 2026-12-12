@@ -68,6 +68,21 @@ def test_make_component_and_view_commands(project, console):
     code, out, _ = run(console, "view:cache")
     assert code == 0 and "3 views" in out, out
     assert list((project / "storage/framework/views").glob("*.py"))
+    # view:cache leaves a marker: while it is there, templates are read once and not checked again
+    from venom.view import VIEWS_CACHED_MARKER, _watchesViewFiles
+    assert (project / "storage/framework/views" / VIEWS_CACHED_MARKER).exists()
+    from venom.support.config import setConfig
+    setConfig("app.debug", False)
+    assert _watchesViewFiles(project / "storage/framework/views") is False
+    # While developing (debug on) an edit must show at once, cached or not
+    setConfig("app.debug", True)
+    assert _watchesViewFiles(project / "storage/framework/views") is True
+    setConfig("view.check_timestamps", False)
+    assert _watchesViewFiles(project / "storage/framework/views") is False
+    setConfig("view.check_timestamps", None)
+    setConfig("app.debug", False)
     code, out, _ = run(console, "view:clear")
     assert code == 0 and "3 files removed" in out
     assert not list((project / "storage/framework/views").glob("*.py"))
+    assert not (project / "storage/framework/views" / VIEWS_CACHED_MARKER).exists()
+    assert _watchesViewFiles(project / "storage/framework/views") is True
