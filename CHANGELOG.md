@@ -11,11 +11,11 @@ read and patched:
 
 ## [Unreleased]
 
-## [0.0.17]
+## [0.0.17] - 2026-12-12
 
 ### Changed
 
-- HTML pages are faster in production. After `venom view:cache` (part of `venom optimize`), templates are read once per process and no longer checked for changes on every render, the way cached config and routes already work. `venom view:clear` (part of `venom optimize:clear`) goes back to checking. `config('view.check_timestamps')` set to True or False overrides both. Run `venom optimize` again on each deploy, as before.
+- HTML pages are faster in production. After `venom view:cache` (part of `venom optimize`), templates are read once per process and no longer checked for changes on every render, the way cached config and routes already work. `venom view:clear` (part of `venom optimize:clear`) goes back to checking. With `APP_DEBUG` on, templates are always checked, so nothing changes while developing. `config('view.check_timestamps')` set to True or False overrides all of it. Run `venom optimize` again on each deploy, as before.
 - The clean-up of expired session files no longer slows a busy site down. Only one request sweeps the folder at a time, a request that finds a sweep running skips its turn, and the sweep itself reads the folder more cheaply.
 - A session file is written without first asking whether its folder exists.
 - Printing a date (`{{ $user->created_at }}`) is faster: the default `Y-m-d H:i:s` form is built directly.

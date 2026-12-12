@@ -1,7 +1,7 @@
 FROM python:3.13-slim
 WORKDIR /app
 # The released packages from PyPI, exactly what `pip install venom-framework` gives you
-RUN pip install --no-cache-dir "venom-framework[pgsql]==0.0.15"
+RUN pip install --no-cache-dir "venom-framework[pgsql]==0.0.17"
 COPY . .
 RUN cp .env.docker .env
 ENV WEB_CONCURRENCY=4

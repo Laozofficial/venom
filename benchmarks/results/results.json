@@ -11,8 +11,8 @@
   },
   "versions": {
     "python": "3.13.18",
-    "venom": "0.0.15",
-    "venom_orm": "0.0.7",
+    "venom": "0.0.17",
+    "venom_orm": "0.0.9",
     "uvicorn": "0.56.0",
     "php": "8.3.37",
     "laravel": "13.46.0",
@@ -24,17 +24,17 @@
     {
       "key": "venom",
       "label": "Venom (uvicorn, 4 workers)",
-      "memory_after_load": "281MiB"
+      "memory_after_load": "238.9MiB"
     },
     {
       "key": "laravel-octane",
       "label": "Laravel Octane (Swoole, 4 workers)",
-      "memory_after_load": "216.6MiB"
+      "memory_after_load": "213.4MiB"
     },
     {
       "key": "laravel-fpm",
       "label": "Laravel (nginx + PHP-FPM, 16 workers)",
-      "memory_after_load": "100.7MiB"
+      "memory_after_load": "98.15MiB"
     }
   ],
   "scenarios": [
@@ -72,187 +72,187 @@
   "results": {
     "venom": {
       "plaintext": {
-        "requests_per_second": 1802,
+        "requests_per_second": 1860,
         "latency_p50_ms": 22.75,
-        "latency_p99_ms": 91.82,
+        "latency_p99_ms": 91.94,
         "failed_responses": 0,
         "socket_errors": 0,
         "rounds": [
-          1603,
-          1802,
-          2112
+          1879,
+          1845,
+          1860
         ]
       },
       "json": {
-        "requests_per_second": 1948,
-        "latency_p50_ms": 22.3,
-        "latency_p99_ms": 99.34,
+        "requests_per_second": 1710,
+        "latency_p50_ms": 24.19,
+        "latency_p99_ms": 95.14,
         "failed_responses": 0,
         "socket_errors": 0,
         "rounds": [
-          1753,
-          2142,
-          1948
+          1710,
+          1670,
+          1871
         ]
       },
       "db": {
-        "requests_per_second": 645,
-        "latency_p50_ms": 96.26,
-        "latency_p99_ms": 262.96,
+        "requests_per_second": 558,
+        "latency_p50_ms": 104.5,
+        "latency_p99_ms": 213.9,
         "failed_responses": 0,
         "socket_errors": 0,
         "rounds": [
-          536,
-          645,
-          701
+          549,
+          558,
+          634
         ]
       },
       "users": {
-        "requests_per_second": 387,
-        "latency_p50_ms": 175.21,
-        "latency_p99_ms": 314.74,
+        "requests_per_second": 364,
+        "latency_p50_ms": 183.36,
+        "latency_p99_ms": 382.7,
         "failed_responses": 0,
         "socket_errors": 0,
         "rounds": [
-          389,
-          367,
-          387
+          351,
+          364,
+          405
         ]
       },
       "page": {
-        "requests_per_second": 148,
-        "latency_p50_ms": 269.89,
-        "latency_p99_ms": 783.86,
+        "requests_per_second": 247,
+        "latency_p50_ms": 214.1,
+        "latency_p99_ms": 511.33,
         "failed_responses": 0,
-        "socket_errors": 14,
+        "socket_errors": 13,
         "rounds": [
-          148,
-          148,
-          146
+          250,
+          247,
+          181
         ]
       }
     },
     "laravel-octane": {
       "plaintext": {
-        "requests_per_second": 928,
-        "latency_p50_ms": 82.71,
-        "latency_p99_ms": 106.91,
+        "requests_per_second": 663,
+        "latency_p50_ms": 94.17,
+        "latency_p99_ms": 209.95,
         "failed_responses": 0,
         "socket_errors": 0,
         "rounds": [
-          594,
-          928,
-          949
+          663,
+          695,
+          510
         ]
       },
       "json": {
-        "requests_per_second": 914,
-        "latency_p50_ms": 83.25,
-        "latency_p99_ms": 109.65,
+        "requests_per_second": 717,
+        "latency_p50_ms": 92.82,
+        "latency_p99_ms": 183.51,
         "failed_responses": 0,
         "socket_errors": 0,
         "rounds": [
-          753,
-          917,
-          914
+          717,
+          774,
+          580
         ]
       },
       "db": {
-        "requests_per_second": 497,
-        "latency_p50_ms": 116.89,
-        "latency_p99_ms": 195.11,
+        "requests_per_second": 463,
+        "latency_p50_ms": 123.62,
+        "latency_p99_ms": 221.83,
         "failed_responses": 0,
         "socket_errors": 0,
         "rounds": [
-          446,
-          497,
-          517
+          492,
+          463,
+          349
         ]
       },
       "users": {
-        "requests_per_second": 283,
-        "latency_p50_ms": 208.9,
-        "latency_p99_ms": 376.57,
+        "requests_per_second": 229,
+        "latency_p50_ms": 270.75,
+        "latency_p99_ms": 549.84,
         "failed_responses": 0,
         "socket_errors": 0,
         "rounds": [
           229,
-          290,
-          283
+          246,
+          180
         ]
       },
       "page": {
-        "requests_per_second": 219,
-        "latency_p50_ms": 262.48,
-        "latency_p99_ms": 600.8,
+        "requests_per_second": 180,
+        "latency_p50_ms": 319.66,
+        "latency_p99_ms": 698.55,
         "failed_responses": 0,
         "socket_errors": 0,
         "rounds": [
-          229,
-          219,
-          194
+          180,
+          196,
+          142
         ]
       }
     },
     "laravel-fpm": {
       "plaintext": {
-        "requests_per_second": 429,
-        "latency_p50_ms": 112.04,
-        "latency_p99_ms": 303.47,
+        "requests_per_second": 344,
+        "latency_p50_ms": 195.01,
+        "latency_p99_ms": 298.63,
         "failed_responses": 0,
         "socket_errors": 0,
         "rounds": [
-          343,
-          429,
-          442
+          344,
+          357,
+          245
         ]
       },
       "json": {
-        "requests_per_second": 403,
-        "latency_p50_ms": 183.63,
-        "latency_p99_ms": 296.71,
+        "requests_per_second": 294,
+        "latency_p50_ms": 201.48,
+        "latency_p99_ms": 395.42,
         "failed_responses": 0,
         "socket_errors": 0,
         "rounds": [
-          398,
-          434,
-          403
+          294,
+          369,
+          247
         ]
       },
       "db": {
-        "requests_per_second": 95,
-        "latency_p50_ms": 612.6,
-        "latency_p99_ms": 1060.0,
+        "requests_per_second": 84,
+        "latency_p50_ms": 711.99,
+        "latency_p99_ms": 1110.0,
         "failed_responses": 0,
         "socket_errors": 0,
         "rounds": [
-          95,
-          100,
-          94
+          84,
+          87,
+          52
         ]
       },
       "users": {
-        "requests_per_second": 83,
-        "latency_p50_ms": 708.72,
-        "latency_p99_ms": 1320.0,
+        "requests_per_second": 65,
+        "latency_p50_ms": 914.62,
+        "latency_p99_ms": 1310.0,
         "failed_responses": 0,
-        "socket_errors": 0,
+        "socket_errors": 5,
         "rounds": [
-          78,
-          84,
-          83
+          65,
+          75,
+          46
         ]
       },
       "page": {
-        "requests_per_second": 78,
-        "latency_p50_ms": 785.45,
-        "latency_p99_ms": 1360.0,
+        "requests_per_second": 64,
+        "latency_p50_ms": 924.99,
+        "latency_p99_ms": 1380.0,
         "failed_responses": 0,
-        "socket_errors": 0,
+        "socket_errors": 8,
         "rounds": [
+          64,
           67,
-          82,
-          78
+          44
         ]
       }
     }

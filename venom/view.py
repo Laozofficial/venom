@@ -100,10 +100,13 @@ def _watchesViewFiles(cachePath: Path | None) -> bool:
     """Whether a template is checked for changes on every render. `venom view:cache` (part of
     `venom optimize`) leaves a marker; while it is there templates are read once per process and
     served from memory, as cached config and routes are. `venom view:clear` removes the marker.
-    config('view.check_timestamps') overrides both ways."""
+    With APP_DEBUG on, templates are always checked, so an edit shows at once while developing.
+    config('view.check_timestamps') overrides all of it, both ways."""
     explicit = config('view.check_timestamps')
     if explicit is not None:
         return bool(explicit)
+    if config('app.debug'):
+        return True
     return not (cachePath is not None and (Path(cachePath) / VIEWS_CACHED_MARKER).exists())
 
 
