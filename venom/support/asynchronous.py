@@ -59,6 +59,18 @@ async def runSync(function: Callable[..., Any], *args: Any, **kwargs: Any) -> An
     return await run_in_threadpool(call)
 
 
+async def awaitCall(callback: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """Call a callback from async code, whatever kind it is: an async def one is awaited, a sync one
+    runs on a worker thread (so a query or a file read inside it does not hold up the event loop).
+    A sync callback that hands back an awaitable has it awaited too."""
+    if isAsync(callback):
+        return await callback(*args, **kwargs)
+    result = await runSync(callback, *args, **kwargs)
+    if inspect.isawaitable(result):
+        return await result
+    return result
+
+
 def runAsync(awaitable: Awaitable[Any]) -> Any:
     """Run async work from sync code and return its result: a console command, a test, a queued job.
 

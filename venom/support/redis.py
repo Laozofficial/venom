@@ -13,8 +13,10 @@ config/database.py carries the connections the Laravel way, under `redis`:
 
 from __future__ import annotations
 
+import asyncio
 import socket
 import threading
+import weakref
 from typing import Any
 from urllib.parse import urlparse
 
@@ -43,6 +45,7 @@ class RedisClient:
         this._socket: socket.socket | None = None
         this._buffer = b""
         this._lock = threading.RLock()
+        this._asyncClient: AsyncRedisClient | None = None
 
     @classmethod
     def fromConfig(cls, config: dict[str, Any] | None) -> "RedisClient":
@@ -153,16 +156,7 @@ class RedisClient:
         return this.command("GET", key)
 
     def set(this, key: str, value: bytes | str, ex: int | None = None, px: int | None = None, nx: bool = False, xx: bool = False) -> bool:
-        parts: list[Any] = ["SET", key, value]
-        if ex is not None:
-            parts += ["EX", int(ex)]
-        if px is not None:
-            parts += ["PX", int(px)]
-        if nx:
-            parts.append("NX")
-        if xx:
-            parts.append("XX")
-        return this.command(*parts) == "OK"
+        return this.command(*_setParts(key, value, ex, px, nx, xx)) == "OK"
 
     def delete(this, *keys: str) -> int:
         return int(this.command("DEL", *keys)) if keys else 0
@@ -187,6 +181,127 @@ class RedisClient:
 
     def eval(this, script: str, keys: list[str], arguments: list[Any]) -> Any:
         return this.command("EVAL", script, len(keys), *keys, *arguments)
+
+    def asyncClient(this) -> "AsyncRedisClient":
+        """The async twin of this client, on the same server and database. Made once and kept."""
+        if this._asyncClient is None:
+            this._asyncClient = AsyncRedisClient(this)
+        return this._asyncClient
+
+
+class AsyncRedisClient:
+    """RedisClient for async code: the same helpers, awaited, on redis.asyncio (the `redis` package,
+    which `venom install:async` installs). Replies are bytes, as RedisClient's are.
+
+        client = redisConnection('cache').asyncClient()
+        await client.set('key', b'value', ex=60, nx=True)
+        await client.get('key')
+
+    A redis.asyncio connection belongs to the event loop that opened it, so one is kept per loop."""
+
+    def __init__(this, source: RedisClient) -> None:
+        this.source = source
+        this._clients: "weakref.WeakKeyDictionary[Any, Any]" = weakref.WeakKeyDictionary()
+
+    def _driver(this) -> Any:
+        from venom.support.asynchronous import requirePackage
+
+        return requirePackage("redis.asyncio", "Async Redis", "redis")
+
+    def connection(this) -> Any:
+        """The redis.asyncio client for the running event loop."""
+        loop = asyncio.get_running_loop()
+        client = this._clients.get(loop)
+        if client is None:
+            source = this.source
+            client = this._driver().Redis(host=source.host, port=source.port, password=source.password, username=source.username,
+                                          db=source.database, socket_timeout=source.timeout)
+            # Raw replies, as Venom's own client gives them: no parsing of OK into True and the like
+            callbacks = getattr(client, "response_callbacks", None)
+            if callbacks is not None:
+                callbacks.clear()
+            this._clients[loop] = client
+        return client
+
+    async def command(this, *parts: Any) -> Any:
+        """Any Redis command: await command('SET', 'k', 'v', 'EX', 60)."""
+        try:
+            return await this.connection().execute_command(*parts)
+        except Exception as error:  # noqa: BLE001 - redis.exceptions.* becomes RedisError, as with the sync client
+            raise this._redisError(error) from error
+
+    async def pipeline(this, commands: list[list[Any]], transaction: bool = False) -> list[Any]:
+        try:
+            pipe = this.connection().pipeline(transaction=transaction)
+            for parts in commands:
+                pipe.execute_command(*parts)
+            return list(await pipe.execute())
+        except Exception as error:  # noqa: BLE001
+            raise this._redisError(error) from error
+
+    def _redisError(this, error: Exception) -> Exception:
+        if isinstance(error, RedisError) or type(error).__module__.split(".")[0] != "redis":
+            return error
+        return RedisError(str(error))
+
+    async def close(this) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        client = this._clients.pop(loop, None)
+        if client is not None:
+            closing = getattr(client, "aclose", None) or getattr(client, "close")
+            await closing()
+
+    # Helpers, as on RedisClient -------------------------------------------------------------------
+
+    async def get(this, key: str) -> bytes | None:
+        return await this.command("GET", key)
+
+    async def set(this, key: str, value: bytes | str, ex: int | None = None, px: int | None = None, nx: bool = False, xx: bool = False) -> bool:
+        return _isOk(await this.command(*_setParts(key, value, ex, px, nx, xx)))
+
+    async def delete(this, *keys: str) -> int:
+        return int(await this.command("DEL", *keys)) if keys else 0
+
+    async def exists(this, key: str) -> bool:
+        return bool(await this.command("EXISTS", key))
+
+    async def incrby(this, key: str, amount: int = 1) -> int:
+        return int(await this.command("INCRBY", key, amount))
+
+    async def expire(this, key: str, seconds: int) -> bool:
+        return bool(await this.command("EXPIRE", key, int(seconds)))
+
+    async def ttl(this, key: str) -> int:
+        return int(await this.command("TTL", key))
+
+    async def flushdb(this) -> None:
+        await this.command("FLUSHDB")
+
+    async def keys(this, pattern: str) -> list[str]:
+        return [key.decode("utf-8") if isinstance(key, bytes) else key for key in await this.command("KEYS", pattern) or []]
+
+    async def eval(this, script: str, keys: list[str], arguments: list[Any]) -> Any:
+        return await this.command("EVAL", script, len(keys), *keys, *arguments)
+
+
+def _setParts(key: str, value: bytes | str, ex: int | None, px: int | None, nx: bool, xx: bool) -> list[Any]:
+    parts: list[Any] = ["SET", key, value]
+    if ex is not None:
+        parts += ["EX", int(ex)]
+    if px is not None:
+        parts += ["PX", int(px)]
+    if nx:
+        parts.append("NX")
+    if xx:
+        parts.append("XX")
+    return parts
+
+
+def _isOk(reply: Any) -> bool:
+    return reply is True or reply in ("OK", b"OK")
 
 
 def redisConnection(name: str | None = None) -> RedisClient:
@@ -213,6 +328,9 @@ def redisConnection(name: str | None = None) -> RedisClient:
 #     Redis.transaction(lambda redis: [redis.incr('visits'), redis.incr('total')])
 #     Redis.publish('orders', 'shipped')
 #     Redis.subscribe(['orders'], lambda message, channel: print(message))
+#
+#     await Redis.async_().get('name')            # async code, on redis.asyncio (venom install:async)
+#     await Redis.connection('cache').async_().incr('visits')
 
 def _decodeReply(reply: Any) -> Any:
     """Redis answers in bytes. The facade hands back text, and keeps bytes that are not text."""
@@ -309,6 +427,10 @@ class RedisConnection:
         replies = this._client.pipeline([["MULTI"], *buffer.commands, ["EXEC"]])
         return _decodeReply(replies[-1]) or []
 
+    def async_(this) -> "AsyncRedisConnection":
+        """This connection for async code: await Redis.connection('cache').async_().get('name')."""
+        return AsyncRedisConnection(this._client.asyncClient(), this._name)
+
     def subscribe(this, channels: Any, callback: Any) -> None:
         """Listen on channels until the callback returns False. This blocks: run it in a command
         or a worker, not in a web request. The callback receives (message, channel)."""
@@ -346,6 +468,53 @@ class RedisConnection:
             listener.close()
 
 
+class AsyncRedisConnection:
+    """A connection of the facade for async code. Every Redis command is an awaitable method, and the
+    replies are text, as with RedisConnection:
+
+        redis = Redis.connection().async_()
+        await redis.set('name', 'Ada')
+        await redis.get('name')                               # 'Ada'
+        await redis.pipeline(lambda pipe: [pipe.set('a', 1), pipe.incr('a')])
+    """
+
+    def __init__(this, client: AsyncRedisClient, name: str = "default") -> None:
+        this._client = client
+        this._name = name
+
+    def client(this) -> AsyncRedisClient:
+        return this._client
+
+    def getName(this) -> str:
+        return this._name
+
+    async def command(this, method: str, parameters: Any = ()) -> Any:
+        return _decodeReply(await this._client.command(*_commandParts(method, list(parameters))))
+
+    def __getattr__(this, name: str) -> Any:
+        if name.startswith("__"):
+            raise AttributeError(name)
+
+        async def run(*arguments: Any) -> Any:
+            return _decodeReply(await this._client.command(*_commandParts(name, arguments)))
+
+        return run
+
+    async def pipeline(this, callback: Any) -> list[Any]:
+        buffer = RedisCommandBuffer()
+        callback(buffer)
+        if not buffer.commands:
+            return []
+        return _decodeReply(await this._client.pipeline(buffer.commands))
+
+    async def transaction(this, callback: Any) -> list[Any]:
+        buffer = RedisCommandBuffer()
+        callback(buffer)
+        if not buffer.commands:
+            return []
+        return _decodeReply(await this._client.pipeline(buffer.commands, transaction=True)) or []
+
+
 class RedisManager:
     """The object behind `Redis`. Connections are named in config/database.py under `redis`."""
 
@@ -371,6 +540,10 @@ class RedisManager:
     def command(this, method: str, parameters: Any = ()) -> Any:
         return this.connection().command(method, parameters)
 
+    def async_(this, name: str | None = None) -> AsyncRedisConnection:
+        """A connection for async code: await Redis.async_().get('name'), or Redis.async_('cache')."""
+        return this.connection(name).async_()
+
     def pipeline(this, callback: Any) -> list[Any]:
         return this.connection().pipeline(callback)
 
@@ -391,4 +564,5 @@ class RedisManager:
 
 Redis = RedisManager()
 
-__all__ = ["Redis", "RedisClient", "RedisConnection", "RedisError", "RedisManager", "redisConnection"]
+__all__ = ["AsyncRedisClient", "AsyncRedisConnection", "Redis", "RedisClient", "RedisConnection", "RedisError", "RedisManager",
+           "redisConnection"]
