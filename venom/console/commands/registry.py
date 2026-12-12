@@ -26,6 +26,8 @@ FRAMEWORK_COMMANDS = {
     "vendor:publish": "venom.console.commands.publish:VendorPublishCommand",
     "stub:publish": "venom.console.commands.publish:StubPublishCommand",
     "test": "venom.console.commands.test:TestCommand",
+    "lang:publish": "venom.console.commands.publish:LangPublishCommand",
+    "install:precognition": "venom.console.commands.precognition:InstallPrecognitionCommand",
 }
 
 

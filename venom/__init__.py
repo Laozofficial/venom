@@ -148,6 +148,7 @@ from venom.http.cookies import Cookie
 from venom.http.core_middleware import EncryptCookies, ValidateSignature
 from venom.http.cors import HandleCors
 from venom.http.exceptions import InvalidSignatureException
+from venom.http.precognition import HandlePrecognitiveRequests
 from venom.routing.url_generator import URL
 from venom.support.helpers import report_if, report_unless
 
@@ -342,7 +343,8 @@ __all__ = [
     "with_",
     "view",
     # HTTP, routing, maintenance mode and error handling parity
-    "Cookie", "DiagnosingHealth", "EncryptCookies", "Exceptions", "HandleCors", "InvalidSignatureException",
+    "Cookie", "DiagnosingHealth", "EncryptCookies", "Exceptions", "HandleCors", "HandlePrecognitiveRequests",
+    "InvalidSignatureException",
     "Lottery", "PreventRequestsDuringMaintenance", "URL", "ValidateSignature", "report_if", "report_unless",
     # Queues, notifications and console parity
     "Batch", "Batchable", "ParallelTesting", "PendingBatch", "ProgressBar", "QueueBusy", "RateLimited", "ShouldBeEncrypted", "Skip",

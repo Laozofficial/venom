@@ -1,4 +1,4 @@
-from venom import Auth, TwoFactor, ctx, public, redirect, view
+from venom import Auth, TwoFactor, __, ctx, public, redirect, view
 from {{ controllersModule }}.Controller import Controller
 
 
@@ -17,9 +17,7 @@ class LoginController(Controller):
         if Auth.attempt(credentials, remember=request.boolean('remember')):
             request.session().regenerate()
             return redirect().intended(this.redirectTo)
-        return redirect().back().withInput({'email': credentials['email']}).withErrors({
-            'email': 'These credentials do not match our records.',
-        })
+        return redirect().back().withInput({'email': credentials['email']}).withErrors({'email': __('auth.failed')})
 
     @public
     def logout(this, request: ctx.Request):

@@ -186,7 +186,7 @@ class MakeAuthCommand(RequiresVenomorm, ProjectCommand):
     def routesBlock(this) -> str:
         return ("\n# Login, registration and password reset. Controllers live in app/Http/Controllers/Auth.\n"
                 "Auth.routes()\n"
-                "Route.get('/home', lambda: view('home')).middleware('auth').name('home')\n")
+                "Route.view('/home', 'home').middleware('auth').name('home')\n")
 
     def _writeConfig(this, name: str, stub: str, force: bool) -> None:
         path = this.root() / "config" / f"{name}.py"
@@ -200,11 +200,11 @@ class MakeAuthCommand(RequiresVenomorm, ProjectCommand):
         if "Auth.routes()" in existing:
             return
         addition = this.routesBlock()
-        importLine = "from venom import Auth, Route, view\n"
+        importLine = "from venom import Auth, Route\n"
         if "from venom import" in existing:
             existing = re.sub(r"^from venom import ([^\n]+)$",
                               lambda match: "from venom import " + ", ".join(sorted(set(
-                                  [name.strip() for name in match.group(1).split(",")] + ["Auth", "Route", "view"]))),
+                                  [name.strip() for name in match.group(1).split(",")] + ["Auth", "Route"]))),
                               existing, count=1, flags=re.MULTILINE)
         else:
             existing = importLine + "\n" + existing
@@ -247,7 +247,7 @@ class InstallStarterKitCommand(MakeAuthCommand):
             "Auth.routes()\n"
             "\n# Pages for logged-in users\n"
             "with Route.middleware('auth').group():\n"
-            "    Route.get('/dashboard', lambda: view('dashboard')).name('dashboard')\n"
+            "    Route.view('/dashboard', 'dashboard').name('dashboard')\n"
             "    Route.get('/profile', [ProfileController, 'edit']).name('profile.edit')\n"
             "    Route.patch('/profile', [ProfileController, 'update']).name('profile.update')\n"
             "    Route.put('/password', [ProfileController, 'updatePassword']).name('password.change')\n"

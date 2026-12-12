@@ -241,6 +241,7 @@ class Application:
         from venom.foundation.maintenance import PreventRequestsDuringMaintenance
         from venom.http.core_middleware import EncryptCookies, StartSession, ValidateSignature, VerifyCsrfToken
         from venom.http.cors import HandleCors
+        from venom.http.precognition import HandlePrecognitiveRequests
 
         this.middleware.group("web", [EncryptCookies, StartSession, VerifyCsrfToken])
         this.middleware.group("api", [])
@@ -251,6 +252,7 @@ class Application:
         this.middleware.alias("throttle", ThrottleRequests)
         this.middleware.alias("signed", ValidateSignature)
         this.middleware.alias("encrypt.cookies", EncryptCookies)
+        this.middleware.alias("precognitive", HandlePrecognitiveRequests)
         # Before routing, in this order: CORS answers preflights, then maintenance mode
         this.middleware.httpMiddleware = [HandleCors, PreventRequestsDuringMaintenance]
         # Laravel's order for the middleware it knows, wherever a route lists them
@@ -260,9 +262,12 @@ class Application:
         ])
 
     def _configureTranslation(this) -> None:
-        from venom.translation import bootTranslation
+        from venom.translation import Lang, bootTranslation
+        from venom.validation import useTranslatedMessages
 
         bootTranslation(this)
+        Lang.translator.whenLocaleChanges(useTranslatedMessages)
+        useTranslatedMessages()
 
     def _configureEvents(this) -> None:
         from venom.events import bootEvents
@@ -556,8 +561,25 @@ class Application:
             from venom.foundation.exceptions import _call
 
             return _call(missing, request, error)
+        if request.isPrecognitive():
+            return this._validateOnly(handler, request, requestContext)
         kwargs = _injectArguments(handler, request, requestContext)
         return handler(**kwargs)
+
+    def _validateOnly(this, handler: Any, request: Request, requestContext: Context) -> Response:
+        """A precognitive request. Form requests validate while the arguments are resolved, as in
+        Laravel, and the action is not entered. An action that validates inline is run as far as
+        its first request.validate(), which ends it."""
+        from venom.http.precognition import PrecognitionPassed, successResponse, validatesInline
+
+        try:
+            kwargs = _injectArguments(handler, request, requestContext)
+            hasFormRequest = any(hasattr(argument, "validateResolved") for argument in kwargs.values())
+            if not hasFormRequest and validatesInline(handler):
+                handler(**kwargs)
+        except PrecognitionPassed:
+            pass
+        return successResponse()
 
     def _reportException(this, error: Exception, incoming: StarletteRequest | None = None) -> None:
         """Every exception goes to the handler, as Laravel's does; dontReport, callbacks and levels apply."""
