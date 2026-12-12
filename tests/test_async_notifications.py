@@ -89,7 +89,7 @@ def test_notify_async_sends_on_every_channel_and_fires_the_events():
 
 def test_a_sending_listener_can_stop_a_channel_in_async_code():
     Event.listen("notification.sending", lambda notifiable, notification, channel: False if channel == "mail" else None)
-    asyncio.run(NotificationFacade.sendAsync([User(1, "ada@example.com", "Ada"), User(2, "bob@example.com", "Bob")], InvoicePaid(5)))
+    asyncio.run(Notification.sendAsync([User(1, "ada@example.com", "Ada"), User(2, "bob@example.com", "Bob")], InvoicePaid(5)))
     assert Mail.mailer("array").transport().messages() == []
     assert [entry[0] for entry in PlainChannel.sent] == [1, 2] and len(AwaitedChannel.sent) == 2
 

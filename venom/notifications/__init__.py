@@ -1113,7 +1113,7 @@ class NotificationFacade:
 def _facadeOnTheBaseClass() -> None:
     """Laravel has a Notification base class and a Notification facade. One import covers both here:
     `class InvoicePaid(Notification)` and `Notification.send(users, InvoicePaid())`."""
-    for name in ["send", "sendNow", "route", "routes", "channel", "driver", "extend", "fake", "restore", "assertSentTo",
+    for name in ["send", "sendNow", "sendAsync", "sendNowAsync", "route", "routes", "channel", "driver", "extend", "fake", "restore", "assertSentTo",
                  "assertSentToTimes", "assertNotSentTo", "assertNothingSent", "assertNothingSentTo", "assertSentTimes",
                  "assertCount", "assertSentOnDemand", "assertSentOnDemandTimes", "assertSentVia", "assertNotSentVia", "sent", "sentTo", "sentNotifications"]:
         setattr(Notification, name, classmethod(_delegate(name)))
