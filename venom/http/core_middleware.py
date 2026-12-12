@@ -11,58 +11,35 @@ from venom.http.middleware import Middleware
 
 
 class StartSession(Middleware):
-    """Load the session named by the cookie before the route, save it and set the cookie after."""
+    """Load the session named by the cookie before the route, save it and set the cookie after.
+
+    handleAsync is the same for a pipeline that runs on the event loop (an async action): the
+    session store is read and written without blocking it."""
 
     def handle(this, request: Any, next: Callable[[Any], Any]) -> Any:
-        session = this.startSession(request)
+        from venom.foundation.application import Application
+
+        sessions = Application.current().sessions
+        session = sessions.startRequest(request)
         try:
             response = next(request)
         finally:
             # Validation and authorization failures leave the pipeline as exceptions, and the
             # errors they flashed must still reach the next request, so the session is saved
             # and its cookie queued whether or not the action returned.
-            this.saveSession(request, session)
+            sessions.finishRequest(request, session)
         return response
 
     async def handleAsync(this, request: Any, next: Callable[[Any], Any]) -> Any:
-        """The same for an async route: the session store is read and written on a worker thread,
-        and the event loop is free while the action runs."""
-        from venom.support.asynchronous import runSync
+        from venom.foundation.application import Application
 
-        session = await runSync(this.startSession, request)
+        sessions = Application.current().sessions
+        session = await sessions.startRequestAsync(request)
         try:
             response = await next(request)
         finally:
-            await runSync(this.saveSession, request, session)
+            await sessions.finishRequestAsync(request, session)
         return response
-
-    def startSession(this, request: Any) -> Any:
-        from venom.foundation.application import Application
-
-        sessions = Application.current().sessions
-        session = sessions.fromRequest(request)
-        requestContext = context()
-        requestContext.set("session", session)
-        auth = requestContext.get("auth")
-        if auth is not None:
-            auth.session = session
-        if sessions.shouldCollectGarbage():
-            session.store.gc(sessions.lifetime)
-        return session
-
-    def saveSession(this, request: Any, session: Any) -> None:
-        from venom.foundation.application import Application
-
-        sessions = Application.current().sessions
-        if request.isMethod("GET") and not request.ajax() and not request.wantsJson():
-            session.setPreviousUrl(request.fullUrl())
-        session.save()
-        cookies = context().get("cookies")
-        if cookies is not None:
-            cookies.queue(sessions.cookieName, sessions.cookieValue(session),
-                          None if sessions.expireOnClose else sessions.lifetime,
-                          path=sessions.path, domain=sessions.domain, secure=sessions.secure,
-                          httpOnly=sessions.httpOnly, sameSite=sessions.sameSite)
 
 
 class VerifyCsrfToken(Middleware):
@@ -75,14 +52,6 @@ class VerifyCsrfToken(Middleware):
     def handle(this, request: Any, next: Callable[[Any], Any]) -> Any:
         if this.isReading(request) or this.runningUnitTests() or this.inExceptArray(request) or this.tokensMatch(request):
             response = next(request)
-            if this.addHttpCookie:
-                this.addCookieToResponse(request)
-            return response
-        raise TokenMismatchException()
-
-    async def handleAsync(this, request: Any, next: Callable[[Any], Any]) -> Any:
-        if this.isReading(request) or this.runningUnitTests() or this.inExceptArray(request) or this.tokensMatch(request):
-            response = await next(request)
             if this.addHttpCookie:
                 this.addCookieToResponse(request)
             return response
@@ -148,20 +117,6 @@ class EncryptCookies(Middleware):
         encrypter = this._encrypter()
         if encrypter is None:
             return next(request)
-        key = this.decryptRequestCookies(request, encrypter)
-        response = next(request)
-        return this.encryptResponseCookies(response, encrypter, key)
-
-    async def handleAsync(this, request: Any, next: Callable[[Any], Any]) -> Any:
-        encrypter = this._encrypter()
-        if encrypter is None:
-            return await next(request)
-        key = this.decryptRequestCookies(request, encrypter)
-        response = await next(request)
-        return this.encryptResponseCookies(response, encrypter, key)
-
-    def decryptRequestCookies(this, request: Any, encrypter: Any) -> bytes:
-        """Decrypt the request's cookies in place, and have the jar encrypt the ones it queues."""
         key = encrypter.getKey()
         for name, value in list(request.cookies.items()):
             if this.isDisabled(name):
@@ -174,7 +129,8 @@ class EncryptCookies(Middleware):
         cookies = context().get("cookies")
         if cookies is not None:
             cookies.encrypter = lambda name, value: value if this.isDisabled(name) else this.encryptValue(name, value, encrypter, key)
-        return key
+        response = next(request)
+        return this.encryptResponseCookies(response, encrypter, key)
 
     def isDisabled(this, name: str) -> bool:
         from venom.foundation.application import Application

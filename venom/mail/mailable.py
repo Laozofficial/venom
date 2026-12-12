@@ -249,6 +249,12 @@ class Mailable:
         target = mailer or Mail.mailer(this.mailerName())
         return target.send(this)
 
+    async def sendAsync(this, mailer: Any = None) -> SentMessage | None:
+        from venom.mail import Mail
+
+        target = mailer or Mail.mailer(this.mailerName())
+        return await target.sendAsync(this)
+
     def queue(this, mailer: Any = None) -> SentMessage | None:
         """Onto the queue, as a SendQueuedMailable job. Mail.fake() records it as queued."""
         from venom.mail import Mail
