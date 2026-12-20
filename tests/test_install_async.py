@@ -168,6 +168,9 @@ def test_make_commands_write_async_classes_once_the_project_uses_async(project, 
     assert console.run(["make:controller", "AboutController", "--invokable"]) == 0
     assert console.run(["make:controller", "SyncController", "--api", "--sync"]) == 0
     assert "async def index(this, request: ctx.Request):" in (controllers / "PostController.py").read_text(encoding="utf-8")
+    # Validation rules can query the database (exists, unique): the async controller validates off the loop
+    apiController = (controllers / "PostController.py").read_text(encoding="utf-8")
+    assert apiController.count("data = await request.validateAsync({") == 2 and "request.validate({" not in apiController
     assert "async def edit(this" in (controllers / "PageController.py").read_text(encoding="utf-8")
     assert "async def __call__(this" in (controllers / "AboutController.py").read_text(encoding="utf-8")
     sync = (controllers / "SyncController.py").read_text(encoding="utf-8")

@@ -11,7 +11,7 @@ class {{ class }}(Controller):
     @public
     async def store(this, request: ctx.Request):
         """Store a newly created resource in storage."""
-        data = request.validate({
+        data = await request.validateAsync({
             # 'title': 'required|string|max:255',
         })
         return response().json(data, 201)
@@ -24,7 +24,7 @@ class {{ class }}(Controller):
     @public
     async def update(this, request: ctx.Request, {{ param }}):
         """Update the specified resource in storage."""
-        data = request.validate({
+        data = await request.validateAsync({
             # 'title': 'sometimes|string|max:255',
         })
         return {'{{ param }}': {{ param }}, **data}

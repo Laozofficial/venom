@@ -127,3 +127,77 @@ def test_raw_sql_on_mysql():
     finally:
         connection.statement("drop table if exists venom_raw_notes")
         connection.disconnect()
+
+
+def test_async_raw_sql_without_an_orm_runs_on_a_worker_thread(project):
+    write(project, "bootstrap/providers.py", "dontDiscover = ['venomorm']\nproviders = []\n")
+    write(project, "config/database.py", """
+        config = {'default': 'sqlite', 'connections': {'sqlite': {'driver': 'sqlite', 'database': 'database/app.sqlite'}}}
+    """)
+    script = BLOCK_VENOMORM + textwrap.dedent(f"""
+        import asyncio
+        import threading
+        from pathlib import Path
+
+        import pytest
+
+        from venom import DB
+        from venom.support.project import projectApplication
+
+        projectApplication(Path({str(project)!r}), fresh=True).boot()
+        DB.unprepared('create table notes (id integer primary key autoincrement, body text not null)')
+        loopThread = threading.get_ident()
+
+        async def work():
+            assert await DB.insertAsync('insert into notes (body) values (?)', ['first']) is True
+            assert await DB.insertGetIdAsync('insert into notes (body) values (?)', ['second']) == 2
+            assert await DB.updateAsync('update notes set body = ? where id = ?', ['changed', 1]) == 1
+            rows = await DB.selectAsync('select body from notes order by id')
+            assert rows == [{{'body': 'changed'}}, {{'body': 'second'}}]
+            assert await DB.scalarAsync('select count(*) from notes') == 2
+            assert await DB.deleteAsync('delete from notes where id = ?', [2]) == 1
+            with pytest.raises(RuntimeError, match='DB.transactionAsync needs VenomORM'):
+                DB.transactionAsync()
+            await DB.disconnectAsync()
+
+        asyncio.run(work())
+        assert not any(name == 'venomorm' or name.startswith('venomorm.') for name in __import__('sys').modules)
+        print('async raw sql ok')
+    """)
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, cwd=str(project))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "async raw sql ok" in result.stdout
+
+
+def test_async_raw_sql_and_transactions_on_venomorm(project):
+    pytest.importorskip("aiosqlite")
+    import asyncio
+
+    from venom import DB
+    from venom.support.project import projectApplication
+
+    write(project, "config/database.py",
+          "config = {'default': 'sqlite', 'connections': {'sqlite': {'driver': 'sqlite', 'database': 'database/async.sqlite'}}}\n")
+    (project / "database").mkdir(exist_ok=True)
+    projectApplication(project, fresh=True).boot()
+    DB.statement("create table tags (id integer primary key, name text)")
+
+    async def placeTags():
+        await DB.insertAsync("insert into tags (name) values (?)", ["python"])
+        return await DB.insertGetIdAsync("insert into tags (name) values (?)", ["venom"])
+
+    async def work():
+        try:
+            newId = await DB.transactionAsync(placeTags)
+            with pytest.raises(RuntimeError):
+                async with DB.transactionAsync():
+                    await DB.insertAsync("insert into tags (name) values (?)", ["rolled back"])
+                    raise RuntimeError("undo")
+            names = [row["name"] for row in await DB.selectAsync("select name from tags order by id")]
+            first = await DB.selectOneAsync("select name from tags where id = ?", [1])
+            streamed = [row["name"] async for row in DB.cursorAsync("select name from tags order by id")]
+            return newId, names, first, streamed, await DB.scalarAsync("select count(*) from tags")
+        finally:
+            await DB.disconnectAsync()
+
+    assert asyncio.run(work()) == (2, ["python", "venom"], {"name": "python"}, ["python", "venom"], 2)
