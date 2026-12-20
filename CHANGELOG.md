@@ -27,6 +27,10 @@ read and patched:
 - `runAsync()` takes a callable too, so its calls take their async path from sync code: `runAsync(lambda: Storage.get("report.csv"))`.
 - `DB.cursor(sql)` on `from venom import DB`, for `for row in DB.cursor(sql)` and `async for` in async code.
 
+### Upgrading
+
+- Needs venom-orm 0.0.12 or later, which works the same way; `venom install:async` asks for both. Drop `Async` from the names you call (`await User.findAsync(1)` becomes `await User.find(1)`), then run `venom check:async` to find any call in async code still missing its `await`.
+
 ## [0.0.22] - 2026-12-20
 
 ### Added

@@ -24,19 +24,19 @@ classifiers = [
   "Topic :: Internet :: WWW/HTTP :: WSGI :: Application",
   "Topic :: Software Development :: Libraries :: Application Frameworks",
 ]
-dependencies = ["venom-console>=0.0.1,<0.1", "venom-fang>=0.0.6,<0.1", "venom-auth>=0.0.5,<0.1", "venom-validator>=0.0.1,<0.1", "starlette>=0.40", "uvicorn[standard]>=0.30", "a2wsgi>=1.10", "cryptography>=42", "httpx>=0.27", "venom-orm>=0.0.7,<0.1"]
+dependencies = ["venom-console>=0.0.1,<0.1", "venom-fang>=0.0.6,<0.1", "venom-auth>=0.0.5,<0.1", "venom-validator>=0.0.1,<0.1", "starlette>=0.40", "uvicorn[standard]>=0.30", "a2wsgi>=1.10", "cryptography>=42", "httpx>=0.27", "venom-orm>=0.0.12,<0.1"]
 
 [project.optional-dependencies]
 # VenomORM is installed with the framework, as Eloquent is with Laravel. It is still a package
 # of its own, so an app can turn it off with dontDiscover and use another ORM (docs/design.md,
 # section 16). These extras add the database driver; `venomorm` is kept so older installs work.
-venomorm = ["venom-orm>=0.0.7,<0.1"]
-mysql = ["venom-orm[mysql]>=0.0.7,<0.1"]
-mariadb = ["venom-orm[mariadb]>=0.0.7,<0.1"]
-pgsql = ["venom-orm[pgsql]>=0.0.7,<0.1"]
-postgres = ["venom-orm[pgsql]>=0.0.7,<0.1"]
-sqlsrv = ["venom-orm[sqlsrv]>=0.0.8,<0.1"]
-all = ["venom-orm[all]>=0.0.7,<0.1"]
+venomorm = ["venom-orm>=0.0.12,<0.1"]
+mysql = ["venom-orm[mysql]>=0.0.12,<0.1"]
+mariadb = ["venom-orm[mariadb]>=0.0.12,<0.1"]
+pgsql = ["venom-orm[pgsql]>=0.0.12,<0.1"]
+postgres = ["venom-orm[pgsql]>=0.0.12,<0.1"]
+sqlsrv = ["venom-orm[sqlsrv]>=0.0.12,<0.1"]
+all = ["venom-orm[all]>=0.0.12,<0.1"]
 # Optional drivers, loaded only when configured: the SQS queue and the SFTP disk.
 sqs = ["boto3>=1.26"]
 dynamodb = ["boto3>=1.26"]
@@ -48,7 +48,7 @@ async = ["redis>=5", "aiosmtplib>=3", "aiofiles>=23"]
 parallel = ["pytest-xdist>=3"]
 # The QR code on the two-factor settings page
 two-factor = ["segno>=1.5"]
-dev = ["pytest>=8", "pytest-xdist>=3", "ruff>=0.6", "httpx>=0.27", "venom-orm>=0.0.7,<0.1"]
+dev = ["pytest>=8", "pytest-xdist>=3", "ruff>=0.6", "httpx>=0.27", "venom-orm>=0.0.12,<0.1"]
 
 [project.entry-points."venom.commands"]
 about = "venom.console.commands.about:AboutCommand"
