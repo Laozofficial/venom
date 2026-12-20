@@ -13,20 +13,19 @@ read and patched:
 
 ## [0.0.23] - 2026-12-20
 
+### Changed
+
+- **Async works the way AdonisJS does it: one name for each call.** Inside async code you await the call you already know: `await Storage.get("report.csv")`, `await Cache.remember("stats", 60, build)`, `await Mail.to(user).send(Welcome(user))`, `await Auth.attempt(credentials)`, `await request.validate(rules)`, `await ProcessPodcast.dispatch(podcast).onQueue("audio")`. Everywhere else the same call runs sync, as it always has. The `...Async` names from 0.0.21 and 0.0.22 (`getAsync`, `validateAsync`, `dispatchAsync`, `broadcastAsync` and the rest) are gone: drop the `Async` and keep the `await`.
+- "Inside async code" means an event loop runs in this thread. A sync controller, middleware or listener runs on a worker thread and keeps getting plain results, even in an app that serves async requests. Templates and error pages are rendered as sync code, so `auth().user()` in a template keeps working in an async action.
+- Every call that waits on something can be awaited: queues, chains and batches, events and broadcasting, mail (`send`, `queue`, `later`), notifications, cache and rate limiting, sessions, storage and uploads (`await request.file("avatar").store("avatars")`), the HTTP client, validation, auth, gates, hashing, password resets and two-factor, and raw SQL on `from venom import DB`. Auth, validation, batches and uploads run their sync call on a worker thread that sees the request's context; the others use their async drivers where there is one.
+- A mail transport, notification channel, cache store, session store or queue connection of your own can be written as `async def send(...)` (or `get`, `put`, `push`...): async code awaits it and sync code runs it to the end.
+
 ### Added
 
-The rest of the calls that wait on something now have an awaited version, so async code never has to fall back to a sync call.
-
-- **Queues:** `Job.dispatchIfAsync`, `Job.dispatchUnlessAsync` (the job is not built when the condition says no), `Job.dispatchSyncAsync`, the `dispatchSyncAsync()` helper, `Bus.dispatchSyncAsync`, `Bus.dispatchNowAsync`, `Bus.dispatchToQueueAsync`, `Bus.findBatchAsync`, `Bus.chain([...]).dispatchAsync()` and `Job.withChain([...]).dispatchAsync()`, `Bus.batch([...]).dispatchAsync()` and `dispatchIfAsync`, `batch.addAsync`, `freshAsync`, `cancelAsync` and `deleteAsync`, `Queue.sizeAsync`, `Queue.clear` and `Queue.clearAsync` (the Redis queue counts and clears on its async client).
-- **Events and broadcasting:** `dispatchIfAsync`, `dispatchUnlessAsync` and `broadcastAsync` on events, the `broadcastAsync()` helper (`await broadcastAsync(event).toOthers()`), `Broadcast.eventAsync`.
-- **Mail:** `queueAsync` and `laterAsync` on `Mail`, `Mail.to(...)` and mailables.
-- **Uploads and storage:** `storeAsync`, `storeAsAsync`, `storePubliclyAsync` and `storePubliclyAsAsync` on uploaded files, `Storage.readStreamAsync`.
-- **Validation:** `validateAsync`, `validateWithBagAsync`, `validatedAsync`, `passesAsync` and `failsAsync` on a validator you run yourself (`validator(...)`).
-- **Auth:** `Auth.attemptAsync`, `attemptWhenAsync`, `onceAsync`, `loginAsync`, `loginUsingIdAsync`, `onceUsingIdAsync`, `logoutAsync`, `logoutCurrentDeviceAsync`, `logoutOtherDevicesAsync`, `userAsync`, `checkAsync`, `guestAsync`, `idAsync` and `validateAsync`, on the facade and on every guard. `Gate.allowsAsync`, `deniesAsync`, `checkAsync`, `anyAsync`, `noneAsync`, `authorizeAsync`, `inspectAsync` and `rawAsync`, and `user.canAsync`, `canAnyAsync`, `cantAsync` and `cannotAsync`. `Hash.makeAsync`, `checkAsync` and `needsRehashAsync`. `Password.sendResetLinkAsync` and `resetAsync`. The two-factor calls: `enableTwoFactorAuthenticationAsync`, `confirmTwoFactorAuthenticationAsync`, `disableTwoFactorAuthenticationAsync`, `verifyTwoFactorCodeAsync`, `useRecoveryCodeAsync`, `generateNewRecoveryCodesAsync`, and `TwoFactor.requiredAsync`, `challengeAsync`, `challengedUserAsync` and `attemptAsync`.
-- **Rate limiting:** `RateLimiter.attemptAsync` (an async callback is awaited), `hitAsync`, `incrementAsync`, `tooManyAttemptsAsync`, `attemptsAsync`, `remainingAsync`, `retriesLeftAsync`, `resetAttemptsAsync`, `clearAsync` and `availableInAsync`, on the cache's async methods.
-- `dispatchAsync`, `dispatchSyncAsync` and `broadcastAsync` can be imported from `venom`.
-
-Auth, validation, batches and uploads run their sync call on a worker thread that sees the request's context; queues, mail, broadcasting and rate limiting use the async drivers where there is one.
+- `MissingAwait`. Forgetting the await in async code is an error, never a silent bug: using what came back (`contents.decode()`, `if Cache.has("k"):`, `f"{Storage.size(path)}"`) raises it, naming the call, and a call whose result is dropped (`Cache.put("k", 1, 60)` with no await) raises it at the next await. An async action that leaves a call un-awaited fails its request with it, VenomORM's queries included.
+- `venom check:async` reads the app's `async def` functions and lists the calls that do I/O without `await`, with the file and line, before the code runs.
+- `runAsync()` takes a callable too, so its calls take their async path from sync code: `runAsync(lambda: Storage.get("report.csv"))`.
+- `DB.cursor(sql)` on `from venom import DB`, for `for row in DB.cursor(sql)` and `async for` in async code.
 
 ## [0.0.22] - 2026-12-20
 

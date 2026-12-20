@@ -1,11 +1,13 @@
-"""Async events: dispatchAsync awaits async listeners and runs sync ones on a thread; dispatch() copes with async listeners."""
+"""Async events: awaited dispatch awaits async listeners and runs sync ones on a thread; plain dispatch() copes with async listeners."""
 
 import asyncio
 import threading
 
 import pytest
 
-from venom.events import Dispatchable, Dispatcher, Event, eventAsync
+from venom.events import Dispatchable, Dispatcher, Event, event
+from venom.support.awaitable import MissingAwait, missedAwaits
+from venom.support.asynchronous import runAsync
 
 
 class OrderShipped(Dispatchable):
@@ -39,7 +41,7 @@ def test_dispatch_async_runs_async_and_sync_listeners_in_order():
     Event.listen(logIt)
     Event.listen("*OrderShipped", wildcard)
 
-    responses = asyncio.run(OrderShipped.dispatchAsync(7))
+    responses = runAsync(lambda: OrderShipped.dispatch(7))
     assert responses == ["emailed", "logged", None]
     assert seen == [("email", 7), ("log", 7, True), ("wildcard", "OrderShipped")]
 
@@ -54,13 +56,13 @@ def test_halting_and_false_stop_the_rest_in_async_dispatch():
     Event.listen(OrderShipped, first)
     Event.listen(OrderShipped, answer)
     Event.listen(OrderShipped, lambda event: pytest.fail("never reached"))
-    assert asyncio.run(Event.untilAsync(OrderShipped(1))) == "answer"
+    assert runAsync(lambda: Event.until(OrderShipped(1))) == "answer"
 
     Event.forgetAll()
     Event.listen("order.placed", lambda order: False)
     Event.listen("order.placed", lambda order: pytest.fail("never reached"))
-    assert asyncio.run(Event.dispatchAsync("order.placed", [1])) == []
-    assert asyncio.run(Event.dispatchIfAsync(False, "order.placed")) is None
+    assert runAsync(lambda: Event.dispatch("order.placed", [1])) == []
+    assert runAsync(lambda: Event.dispatchIf(False, "order.placed")) is None
 
 
 def test_plain_dispatch_runs_an_async_listener_outside_async_code():
@@ -74,18 +76,23 @@ def test_plain_dispatch_runs_an_async_listener_outside_async_code():
     assert OrderShipped.dispatch(3) == ["done"] and seen == [3]
 
 
-def test_plain_dispatch_inside_async_code_points_at_dispatch_async():
+def test_a_dispatch_without_await_in_async_code_is_reported_at_the_next_await():
+    seen = []
+
     async def listener(event: OrderShipped):
-        return "done"
+        seen.append(event.order)
 
     Event.listen(listener)
 
     async def scenario():
-        OrderShipped.dispatch(3)
+        OrderShipped.dispatch(3)                  # forgot the await: the listener never runs
+        assert missedAwaits() == ["OrderShipped.dispatch"]
+        with pytest.raises(MissingAwait, match=r"OrderShipped\.dispatch\(\) was called in async code without await"):
+            await OrderShipped.dispatch(4)
+        await OrderShipped.dispatch(5)
 
-    with pytest.raises(RuntimeError) as raised:
-        asyncio.run(scenario())
-    assert "Event.dispatchAsync" in str(raised.value) and "listener" in str(raised.value)
+    asyncio.run(scenario())
+    assert seen == [5]
 
 
 def test_event_fake_records_async_dispatches():
@@ -93,8 +100,8 @@ def test_event_fake_records_async_dispatches():
     Event.fake()
 
     async def scenario():
-        await OrderShipped.dispatchAsync(9)
-        await eventAsync("user.login", ["ada"])
+        await OrderShipped.dispatch(9)
+        await event("user.login", ["ada"])
 
     asyncio.run(scenario())
     Event.assertDispatched(OrderShipped, lambda event: event.order == 9)
@@ -111,8 +118,8 @@ def test_dispatch_if_and_unless_async_run_the_listeners_only_when_the_condition_
     Event.listen(OrderShipped, listener)
 
     async def scenario():
-        return [await OrderShipped.dispatchIfAsync(True, "yes"), await OrderShipped.dispatchIfAsync(False, "no"),
-                await OrderShipped.dispatchUnlessAsync(True, "no"), await OrderShipped.dispatchUnlessAsync(False, "also yes")]
+        return [await OrderShipped.dispatchIf(True, "yes"), await OrderShipped.dispatchIf(False, "no"),
+                await OrderShipped.dispatchUnless(True, "no"), await OrderShipped.dispatchUnless(False, "also yes")]
 
     results = asyncio.run(scenario())
     assert heard == ["yes", "also yes"]
@@ -120,7 +127,7 @@ def test_dispatch_if_and_unless_async_run_the_listeners_only_when_the_condition_
 
 
 def test_broadcast_async_sends_when_awaited():
-    from venom.broadcasting import Broadcast, PrivateChannel, broadcastAsync
+    from venom.broadcasting import Broadcast, PrivateChannel, broadcast
 
     class Shipped(Dispatchable):
         def __init__(this, order):
@@ -132,8 +139,8 @@ def test_broadcast_async_sends_when_awaited():
     fake = Broadcast.fake()
     try:
         async def scenario():
-            await Shipped.broadcastAsync(7)
-            await broadcastAsync(Shipped(8)).toOthers()
+            await Shipped.broadcast(7)
+            await broadcast(Shipped(8)).toOthers()
 
         asyncio.run(scenario())
         fake.assertBroadcastedOn("private-orders.7", Shipped)

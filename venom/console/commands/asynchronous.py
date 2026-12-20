@@ -1,4 +1,4 @@
-"""install:async: set an application up for `async def` controllers, middleware and the Async methods.
+"""install:async: set an application up for `async def` controllers and middleware, where calls are awaited.
 
     venom install:async
     venom install:async --no-install      # write the files, install the packages yourself
@@ -130,14 +130,15 @@ class InstallAsyncCommand(ProjectCommand):
         for line in unchanged:
             this.comment(line)
         if driver == "sqlsrv":
-            this.comment("SQL Server has no async driver: the Async database methods keep working, on worker "
-                         "threads, so they never block the event loop.")
+            this.comment("SQL Server has no async driver: awaited queries keep working, on worker threads, "
+                         "so they never block the event loop.")
         elif not extra:
             this.comment(f"The default database driver ({driver or 'none found'}) has no async driver in "
-                         f"VenomORM: its Async methods run on worker threads.")
+                         f"VenomORM: its awaited queries run on worker threads.")
         this.newLine()
         this.line("Your controllers, middleware, models and tests were not changed: sync code keeps working as it is.")
-        this.line("Write `async def` actions and middleware where they help, and await the Async methods there.")
+        this.line("Write `async def` actions and middleware where they help, and await their calls there:")
+        this.line("`await User.find(1)`, `await Storage.get(path)`. `venom check:async` finds a missing await.")
         this.line("The make: commands now write async classes; add --sync for a sync one.")
 
 

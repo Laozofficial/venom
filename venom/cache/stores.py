@@ -17,8 +17,10 @@ from pathlib import Path
 from typing import Any, Callable
 
 from venom.support.asynchronous import awaitCall, runSync
+from venom.support.awaitable import awaitable, syncCode
 
 
+@awaitable
 class Store:
     prefix = ""
 
@@ -71,70 +73,81 @@ class Store:
     # memcached, DynamoDB, your own) runs its sync method on a worker thread, so the event loop is
     # never held up; the redis store talks to Redis natively and the array store answers in place.
 
-    async def getAsync(this, key: str) -> Any:
+    async def _getAsync(this, key: str) -> Any:
         return await runSync(this.get, key)
 
-    async def putAsync(this, key: str, value: Any, seconds: int | None) -> bool:
+    async def _putAsync(this, key: str, value: Any, seconds: int | None) -> bool:
         return await runSync(this.put, key, value, seconds)
 
-    async def addAsync(this, key: str, value: Any, seconds: int | None) -> bool:
+    async def _addAsync(this, key: str, value: Any, seconds: int | None) -> bool:
         return await runSync(this.add, key, value, seconds)
 
-    async def incrementAsync(this, key: str, amount: int = 1) -> int:
+    async def _incrementAsync(this, key: str, amount: int = 1) -> int:
         return await runSync(this.increment, key, amount)
 
-    async def decrementAsync(this, key: str, amount: int = 1) -> int:
+    async def _decrementAsync(this, key: str, amount: int = 1) -> int:
         return await runSync(this.decrement, key, amount)
 
-    async def foreverAsync(this, key: str, value: Any) -> bool:
+    async def _foreverAsync(this, key: str, value: Any) -> bool:
         return await runSync(this.forever, key, value)
 
-    async def forgetAsync(this, key: str) -> bool:
+    async def _forgetAsync(this, key: str) -> bool:
         return await runSync(this.forget, key)
 
-    async def flushAsync(this) -> bool:
+    async def _flushAsync(this) -> bool:
         return await runSync(this.flush)
 
-    async def manyAsync(this, keys: list[str]) -> dict[str, Any]:
+    async def _manyAsync(this, keys: list[str]) -> dict[str, Any]:
         return await runSync(this.many, keys)
 
-    async def putManyAsync(this, values: dict[str, Any], seconds: int | None) -> bool:
+    async def _putManyAsync(this, values: dict[str, Any], seconds: int | None) -> bool:
         return await runSync(this.putMany, values, seconds)
 
 
+@awaitable
 class _AnswersInPlace:
     """For a store that does no I/O (array, null): its async methods call the sync ones directly,
     as a thread would only slow them down."""
 
-    async def getAsync(this, key: str) -> Any:
-        return this.get(key)  # type: ignore[attr-defined]
+    async def _getAsync(this, key: str) -> Any:
+        with syncCode():  # the store answers in place
+            return this.get(key)  # type: ignore[attr-defined]
 
-    async def putAsync(this, key: str, value: Any, seconds: int | None) -> bool:
-        return this.put(key, value, seconds)  # type: ignore[attr-defined]
+    async def _putAsync(this, key: str, value: Any, seconds: int | None) -> bool:
+        with syncCode():  # the store answers in place
+            return this.put(key, value, seconds)  # type: ignore[attr-defined]
 
-    async def addAsync(this, key: str, value: Any, seconds: int | None) -> bool:
-        return this.add(key, value, seconds)  # type: ignore[attr-defined]
+    async def _addAsync(this, key: str, value: Any, seconds: int | None) -> bool:
+        with syncCode():  # the store answers in place
+            return this.add(key, value, seconds)  # type: ignore[attr-defined]
 
-    async def incrementAsync(this, key: str, amount: int = 1) -> int:
-        return this.increment(key, amount)  # type: ignore[attr-defined]
+    async def _incrementAsync(this, key: str, amount: int = 1) -> int:
+        with syncCode():  # the store answers in place
+            return this.increment(key, amount)  # type: ignore[attr-defined]
 
-    async def decrementAsync(this, key: str, amount: int = 1) -> int:
-        return this.decrement(key, amount)  # type: ignore[attr-defined]
+    async def _decrementAsync(this, key: str, amount: int = 1) -> int:
+        with syncCode():  # the store answers in place
+            return this.decrement(key, amount)  # type: ignore[attr-defined]
 
-    async def foreverAsync(this, key: str, value: Any) -> bool:
-        return this.forever(key, value)  # type: ignore[attr-defined]
+    async def _foreverAsync(this, key: str, value: Any) -> bool:
+        with syncCode():  # the store answers in place
+            return this.forever(key, value)  # type: ignore[attr-defined]
 
-    async def forgetAsync(this, key: str) -> bool:
-        return this.forget(key)  # type: ignore[attr-defined]
+    async def _forgetAsync(this, key: str) -> bool:
+        with syncCode():  # the store answers in place
+            return this.forget(key)  # type: ignore[attr-defined]
 
-    async def flushAsync(this) -> bool:
-        return this.flush()  # type: ignore[attr-defined]
+    async def _flushAsync(this) -> bool:
+        with syncCode():  # the store answers in place
+            return this.flush()  # type: ignore[attr-defined]
 
-    async def manyAsync(this, keys: list[str]) -> dict[str, Any]:
-        return this.many(keys)  # type: ignore[attr-defined]
+    async def _manyAsync(this, keys: list[str]) -> dict[str, Any]:
+        with syncCode():  # the store answers in place
+            return this.many(keys)  # type: ignore[attr-defined]
 
-    async def putManyAsync(this, values: dict[str, Any], seconds: int | None) -> bool:
-        return this.putMany(values, seconds)  # type: ignore[attr-defined]
+    async def _putManyAsync(this, values: dict[str, Any], seconds: int | None) -> bool:
+        with syncCode():  # the store answers in place
+            return this.putMany(values, seconds)  # type: ignore[attr-defined]
 
 
 def _serialize(value: Any) -> bytes:
@@ -155,6 +168,7 @@ class LockTimeoutException(RuntimeError):
     pass
 
 
+@awaitable
 class Lock:
     """Laravel's atomic lock: get(), block(), release(), forceRelease(), owner()."""
 
@@ -210,30 +224,30 @@ class Lock:
 
     # Async: get, block and release for async code. The callback may be sync or async def.
 
-    async def acquireAsync(this) -> bool:
+    async def _acquireAsync(this) -> bool:
         return await runSync(this.acquire)
 
-    async def releaseAsync(this) -> bool:
+    async def _releaseAsync(this) -> bool:
         return await runSync(this.release)
 
-    async def forceReleaseAsync(this) -> None:
+    async def _forceReleaseAsync(this) -> None:
         await runSync(this.forceRelease)
 
-    async def getAsync(this, callback: Callable[[], Any] | None = None) -> Any:
-        acquired = await this.acquireAsync()
+    async def _getAsync(this, callback: Callable[[], Any] | None = None) -> Any:
+        acquired = await this._acquireAsync()
         if acquired and callback is not None:
             try:
                 return await awaitCall(callback)
             finally:
-                await this.releaseAsync()
+                await this._releaseAsync()
         return acquired
 
-    async def blockAsync(this, seconds: float, callback: Callable[[], Any] | None = None) -> Any:
+    async def _blockAsync(this, seconds: float, callback: Callable[[], Any] | None = None) -> Any:
         """block() that waits with asyncio.sleep, so other requests carry on while it waits."""
         import asyncio
 
         deadline = time.monotonic() + seconds
-        while not await this.acquireAsync():
+        while not await this._acquireAsync():
             if time.monotonic() >= deadline:
                 raise LockTimeoutException(f"Could not acquire lock [{this.name}] within {seconds} seconds.")
             await asyncio.sleep(this.sleepMilliseconds / 1000)
@@ -242,15 +256,15 @@ class Lock:
         try:
             return await awaitCall(callback)
         finally:
-            await this.releaseAsync()
+            await this._releaseAsync()
 
     async def __aenter__(this) -> "Lock":
-        if not await this.acquireAsync():
+        if not await this._acquireAsync():
             raise LockTimeoutException(f"Lock [{this.name}] is held by someone else.")
         return this
 
     async def __aexit__(this, *_info: object) -> None:
-        await this.releaseAsync()
+        await this._releaseAsync()
 
     def __enter__(this) -> "Lock":
         if not this.acquire():
@@ -261,6 +275,7 @@ class Lock:
         this.release()
 
 
+@awaitable
 class _MemoryLock(Lock):
     def __init__(this, store: "ArrayStore", name: str, seconds: int, owner: str | None = None) -> None:
         super().__init__(name, seconds, owner)
@@ -286,11 +301,13 @@ class _MemoryLock(Lock):
         with this.store.lockGuard:
             this.store.locks.pop(this.name, None)
 
-    async def acquireAsync(this) -> bool:
-        return this.acquire()
+    async def _acquireAsync(this) -> bool:
+        with syncCode():  # the store answers in place
+            return this.acquire()
 
-    async def releaseAsync(this) -> bool:
-        return this.release()
+    async def _releaseAsync(this) -> bool:
+        with syncCode():  # the store answers in place
+            return this.release()
 
     def currentOwner(this) -> str | None:
         current = this.store.locks.get(this.name)
@@ -593,6 +610,7 @@ def _decodeText(text: str) -> Any:
 _RELEASE_SCRIPT = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end"
 
 
+@awaitable
 class _RedisLock(Lock):
     def __init__(this, store: "RedisStore", name: str, seconds: int, owner: str | None = None) -> None:
         super().__init__(name, seconds, owner)
@@ -614,25 +632,26 @@ class _RedisLock(Lock):
         value = this.store.client.get(this.store.prefix + this.name)
         return value.decode("utf-8") if value is not None else None
 
-    async def acquireAsync(this) -> bool:
+    async def _acquireAsync(this) -> bool:
         redis = this.store.asyncRedis()
         if redis is None:
-            return await super().acquireAsync()
+            return await super()._acquireAsync()
         return await redis.set(this.store.prefix + this.name, this.ownerToken, ex=this.seconds if this.seconds > 0 else None, nx=True)
 
-    async def releaseAsync(this) -> bool:
+    async def _releaseAsync(this) -> bool:
         redis = this.store.asyncRedis()
         if redis is None:
-            return await super().releaseAsync()
+            return await super()._releaseAsync()
         return bool(await redis.eval(_RELEASE_SCRIPT, [this.store.prefix + this.name], [this.ownerToken]))
 
-    async def forceReleaseAsync(this) -> None:
+    async def _forceReleaseAsync(this) -> None:
         redis = this.store.asyncRedis()
         if redis is None:
-            return await super().forceReleaseAsync()
+            return await super()._forceReleaseAsync()
         await redis.delete(this.store.prefix + this.name)
 
 
+@awaitable
 class RedisStore(Store):
     def __init__(this, config: dict[str, Any], client: Any = None) -> None:
         from venom.support.redis import redisConnection
@@ -688,54 +707,54 @@ class RedisStore(Store):
         makeAsync = getattr(this.client, "asyncClient", None)
         return makeAsync() if makeAsync is not None else None
 
-    async def getAsync(this, key: str) -> Any:
+    async def _getAsync(this, key: str) -> Any:
         redis = this.asyncRedis()
         if redis is None:
-            return await super().getAsync(key)
+            return await super()._getAsync(key)
         value = await redis.get(this.prefix + key)
         return None if value is None else _unserialize(value)
 
-    async def putAsync(this, key: str, value: Any, seconds: int | None) -> bool:
+    async def _putAsync(this, key: str, value: Any, seconds: int | None) -> bool:
         redis = this.asyncRedis()
         if redis is None:
-            return await super().putAsync(key, value, seconds)
+            return await super()._putAsync(key, value, seconds)
         return await redis.set(this.prefix + key, _serialize(value), ex=seconds)
 
-    async def addAsync(this, key: str, value: Any, seconds: int | None) -> bool:
+    async def _addAsync(this, key: str, value: Any, seconds: int | None) -> bool:
         redis = this.asyncRedis()
         if redis is None:
-            return await super().addAsync(key, value, seconds)
+            return await super()._addAsync(key, value, seconds)
         return await redis.set(this.prefix + key, _serialize(value), ex=seconds, nx=True)
 
-    async def foreverAsync(this, key: str, value: Any) -> bool:
-        return await this.putAsync(key, value, None)
+    async def _foreverAsync(this, key: str, value: Any) -> bool:
+        return await this._putAsync(key, value, None)
 
-    async def incrementAsync(this, key: str, amount: int = 1) -> int:
+    async def _incrementAsync(this, key: str, amount: int = 1) -> int:
         redis = this.asyncRedis()
         if redis is None:
-            return await super().incrementAsync(key, amount)
-        current = await this.getAsync(key)
+            return await super()._incrementAsync(key, amount)
+        current = await this._getAsync(key)
         if current is None:
-            await this.putAsync(key, amount, None)
+            await this._putAsync(key, amount, None)
             return amount
         value = int(current) + amount
         ttl = await redis.ttl(this.prefix + key)
-        await this.putAsync(key, value, ttl if ttl > 0 else None)
+        await this._putAsync(key, value, ttl if ttl > 0 else None)
         return value
 
-    async def decrementAsync(this, key: str, amount: int = 1) -> int:
-        return await this.incrementAsync(key, -amount)
+    async def _decrementAsync(this, key: str, amount: int = 1) -> int:
+        return await this._incrementAsync(key, -amount)
 
-    async def forgetAsync(this, key: str) -> bool:
+    async def _forgetAsync(this, key: str) -> bool:
         redis = this.asyncRedis()
         if redis is None:
-            return await super().forgetAsync(key)
+            return await super()._forgetAsync(key)
         return await redis.delete(this.prefix + key) > 0
 
-    async def flushAsync(this) -> bool:
+    async def _flushAsync(this) -> bool:
         redis = this.asyncRedis()
         if redis is None:
-            return await super().flushAsync()
+            return await super()._flushAsync()
         if this.prefix:
             keys = await redis.keys(this.prefix + "*")
             if keys:
@@ -744,11 +763,11 @@ class RedisStore(Store):
             await redis.flushdb()
         return True
 
-    async def manyAsync(this, keys: list[str]) -> dict[str, Any]:
-        return {key: await this.getAsync(key) for key in keys}
+    async def _manyAsync(this, keys: list[str]) -> dict[str, Any]:
+        return {key: await this._getAsync(key) for key in keys}
 
-    async def putManyAsync(this, values: dict[str, Any], seconds: int | None) -> bool:
-        results = [await this.putAsync(key, value, seconds) for key, value in values.items()]
+    async def _putManyAsync(this, values: dict[str, Any], seconds: int | None) -> bool:
+        results = [await this._putAsync(key, value, seconds) for key, value in values.items()]
         return all(results)
 
 

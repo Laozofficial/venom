@@ -12,12 +12,14 @@ from pathlib import Path
 from typing import Any
 
 from venom.http.cookies import Signer
-from venom.support.asynchronous import runSync
+from venom.support.asynchronous import isAsync, runSync
+from venom.support.awaitable import awaitable, syncCode
 
 
 _sweeping = threading.Lock()
 
 
+@awaitable
 class Session:
     def __init__(this, store: "SessionStore", identifier: str | None = None) -> None:
         this.store = store
@@ -44,25 +46,26 @@ class Session:
     # Async: load and save without holding up the event loop. Reading and writing the attributes
     # in between (get, put, flash...) is in memory, so it stays sync in async code too.
 
-    async def startAsync(this) -> "Session":
+    async def _startAsync(this) -> "Session":
         return this._startWith(await _storeCall(this.store, "read", this.identifier))
 
-    async def saveAsync(this) -> None:
+    async def _saveAsync(this) -> None:
         this.ageFlashData()
         await _storeCall(this.store, "write", this.identifier, this.attributes)
 
-    async def regenerateAsync(this, destroy: bool = False) -> bool:
-        return await this.migrateAsync(destroy)
+    async def _regenerateAsync(this, destroy: bool = False) -> bool:
+        return await this._migrateAsync(destroy)
 
-    async def migrateAsync(this, destroy: bool = False) -> bool:
+    async def _migrateAsync(this, destroy: bool = False) -> bool:
         if destroy:
             await _storeCall(this.store, "destroy", this.identifier)
         this.identifier = this.generateId()
         return True
 
-    async def invalidateAsync(this) -> bool:
-        this.flush()
-        return await this.migrateAsync(True)
+    async def _invalidateAsync(this) -> bool:
+        with syncCode():  # the store answers in place
+            this.flush()
+        return await this._migrateAsync(True)
 
     def getId(this) -> str:
         return this.identifier
@@ -222,13 +225,17 @@ class Session:
 
 
 async def _storeCall(store: Any, method: str, *args: Any) -> Any:
-    """store.<method>Async(*args), or the sync method on a worker thread for a store of your own."""
-    asyncMethod = getattr(store, method + "Async", None)
+    """store._<method>Async(*args), or the sync method on a worker thread for a store of your own."""
+    asyncMethod = getattr(store, "_" + method + "Async", None)
     if asyncMethod is not None:
         return await asyncMethod(*args)
-    return await runSync(getattr(store, method), *args)
+    plain = getattr(store, method)
+    if isAsync(plain):                        # one of your own written as `async def`
+        return await plain(*args)
+    return await runSync(plain, *args)
 
 
+@awaitable
 class SessionStore:
     def read(this, identifier: str) -> dict[str, Any] | None:
         raise NotImplementedError
@@ -244,33 +251,38 @@ class SessionStore:
 
     # Async: a store with no async library (file, database) runs the sync method on a worker thread.
 
-    async def readAsync(this, identifier: str) -> dict[str, Any] | None:
+    async def _readAsync(this, identifier: str) -> dict[str, Any] | None:
         return await runSync(this.read, identifier)
 
-    async def writeAsync(this, identifier: str, data: dict[str, Any]) -> None:
+    async def _writeAsync(this, identifier: str, data: dict[str, Any]) -> None:
         await runSync(this.write, identifier, data)
 
-    async def destroyAsync(this, identifier: str) -> None:
+    async def _destroyAsync(this, identifier: str) -> None:
         await runSync(this.destroy, identifier)
 
-    async def gcAsync(this, lifetimeMinutes: int) -> None:
+    async def _gcAsync(this, lifetimeMinutes: int) -> None:
         await runSync(this.gc, lifetimeMinutes)
 
 
+@awaitable
 class _InMemorySessionStore(SessionStore):
     """For a store that keeps its sessions in memory (array, cookie): async calls answer in place."""
 
-    async def readAsync(this, identifier: str) -> dict[str, Any] | None:
-        return this.read(identifier)
+    async def _readAsync(this, identifier: str) -> dict[str, Any] | None:
+        with syncCode():  # the store answers in place
+            return this.read(identifier)
 
-    async def writeAsync(this, identifier: str, data: dict[str, Any]) -> None:
-        this.write(identifier, data)
+    async def _writeAsync(this, identifier: str, data: dict[str, Any]) -> None:
+        with syncCode():  # the store answers in place
+            this.write(identifier, data)
 
-    async def destroyAsync(this, identifier: str) -> None:
-        this.destroy(identifier)
+    async def _destroyAsync(this, identifier: str) -> None:
+        with syncCode():  # the store answers in place
+            this.destroy(identifier)
 
-    async def gcAsync(this, lifetimeMinutes: int) -> None:
-        this.gc(lifetimeMinutes)
+    async def _gcAsync(this, lifetimeMinutes: int) -> None:
+        with syncCode():  # the store answers in place
+            this.gc(lifetimeMinutes)
 
 
 class ArraySessionStore(_InMemorySessionStore):
@@ -416,6 +428,7 @@ class CookieSessionStore(_InMemorySessionStore):
         this.outgoing.pop(identifier, None)
 
 
+@awaitable
 class RedisSessionStore(SessionStore):
     """Sessions in Redis, each under its own key that expires with the session lifetime. Uses the
     connection named by the session config's `connection` (config/database.py, under `redis`)."""
@@ -458,28 +471,29 @@ class RedisSessionStore(SessionStore):
         makeAsync = getattr(this.client, "asyncClient", None)
         return makeAsync() if makeAsync is not None else None
 
-    async def readAsync(this, identifier: str) -> dict[str, Any] | None:
+    async def _readAsync(this, identifier: str) -> dict[str, Any] | None:
         redis = this._asyncRedis()
         if redis is None:
-            return await super().readAsync(identifier)
+            return await super()._readAsync(identifier)
         return this._decoded(await redis.get(this._key(identifier)))
 
-    async def writeAsync(this, identifier: str, data: dict[str, Any]) -> None:
+    async def _writeAsync(this, identifier: str, data: dict[str, Any]) -> None:
         redis = this._asyncRedis()
         if redis is None:
-            return await super().writeAsync(identifier, data)
+            return await super()._writeAsync(identifier, data)
         await redis.set(this._key(identifier), json.dumps(data, default=str), ex=this._seconds())
 
-    async def destroyAsync(this, identifier: str) -> None:
+    async def _destroyAsync(this, identifier: str) -> None:
         redis = this._asyncRedis()
         if redis is None:
-            return await super().destroyAsync(identifier)
+            return await super()._destroyAsync(identifier)
         await redis.delete(this._key(identifier))
 
-    async def gcAsync(this, lifetimeMinutes: int) -> None:
+    async def _gcAsync(this, lifetimeMinutes: int) -> None:
         """Redis expires the keys itself."""
 
 
+@awaitable
 class SessionManager:
     """Reads config/session.py and hands out Session objects for the chosen driver."""
 
@@ -540,9 +554,9 @@ class SessionManager:
     def fromRequest(this, request: Any) -> Session:
         return this._sessionFor(request).start()
 
-    async def fromRequestAsync(this, request: Any) -> Session:
+    async def _fromRequestAsync(this, request: Any) -> Session:
         """fromRequest for async code: the session is read without holding up the event loop."""
-        return await this._sessionFor(request).startAsync()
+        return await this._sessionFor(request)._startAsync()
 
     def _sessionFor(this, request: Any) -> Session:
         """The session the request's cookie names, not yet read from its store."""
@@ -569,7 +583,7 @@ class SessionManager:
 
     async def startRequestAsync(this, request: Any) -> Session:
         """startRequest for a request whose action is async: nothing here blocks the event loop."""
-        session = await this.fromRequestAsync(request)
+        session = await this._fromRequestAsync(request)
         this._makeCurrent(session)
         if this.shouldCollectGarbage():
             await _storeCall(session.store, "gc", this.lifetime)
@@ -583,7 +597,7 @@ class SessionManager:
 
     async def finishRequestAsync(this, request: Any, session: Session) -> None:
         this._rememberPreviousUrl(request, session)
-        await session.saveAsync()
+        await session._saveAsync()
         this._queueCookie(session)
 
     def _makeCurrent(this, session: Session) -> None:

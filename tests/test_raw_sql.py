@@ -149,16 +149,16 @@ def test_async_raw_sql_without_an_orm_runs_on_a_worker_thread(project):
         loopThread = threading.get_ident()
 
         async def work():
-            assert await DB.insertAsync('insert into notes (body) values (?)', ['first']) is True
-            assert await DB.insertGetIdAsync('insert into notes (body) values (?)', ['second']) == 2
-            assert await DB.updateAsync('update notes set body = ? where id = ?', ['changed', 1]) == 1
-            rows = await DB.selectAsync('select body from notes order by id')
+            assert await DB.insert('insert into notes (body) values (?)', ['first']) is True
+            assert await DB.insertGetId('insert into notes (body) values (?)', ['second']) == 2
+            assert await DB.update('update notes set body = ? where id = ?', ['changed', 1]) == 1
+            rows = await DB.select('select body from notes order by id')
             assert rows == [{{'body': 'changed'}}, {{'body': 'second'}}]
-            assert await DB.scalarAsync('select count(*) from notes') == 2
-            assert await DB.deleteAsync('delete from notes where id = ?', [2]) == 1
-            with pytest.raises(RuntimeError, match='DB.transactionAsync needs VenomORM'):
-                DB.transactionAsync()
-            await DB.disconnectAsync()
+            assert await DB.scalar('select count(*) from notes') == 2
+            assert await DB.delete('delete from notes where id = ?', [2]) == 1
+            with pytest.raises(RuntimeError, match='DB.transaction needs VenomORM'):
+                DB.transaction()
+            await DB.disconnect()
 
         asyncio.run(work())
         assert not any(name == 'venomorm' or name.startswith('venomorm.') for name in __import__('sys').modules)
@@ -183,21 +183,21 @@ def test_async_raw_sql_and_transactions_on_venomorm(project):
     DB.statement("create table tags (id integer primary key, name text)")
 
     async def placeTags():
-        await DB.insertAsync("insert into tags (name) values (?)", ["python"])
-        return await DB.insertGetIdAsync("insert into tags (name) values (?)", ["venom"])
+        await DB.insert("insert into tags (name) values (?)", ["python"])
+        return await DB.insertGetId("insert into tags (name) values (?)", ["venom"])
 
     async def work():
         try:
-            newId = await DB.transactionAsync(placeTags)
+            newId = await DB.transaction(placeTags)
             with pytest.raises(RuntimeError):
-                async with DB.transactionAsync():
-                    await DB.insertAsync("insert into tags (name) values (?)", ["rolled back"])
+                async with DB.transaction():
+                    await DB.insert("insert into tags (name) values (?)", ["rolled back"])
                     raise RuntimeError("undo")
-            names = [row["name"] for row in await DB.selectAsync("select name from tags order by id")]
-            first = await DB.selectOneAsync("select name from tags where id = ?", [1])
-            streamed = [row["name"] async for row in DB.cursorAsync("select name from tags order by id")]
-            return newId, names, first, streamed, await DB.scalarAsync("select count(*) from tags")
+            names = [row["name"] for row in await DB.select("select name from tags order by id")]
+            first = await DB.selectOne("select name from tags where id = ?", [1])
+            streamed = [row["name"] async for row in DB.cursor("select name from tags order by id")]
+            return newId, names, first, streamed, await DB.scalar("select count(*) from tags")
         finally:
-            await DB.disconnectAsync()
+            await DB.disconnect()
 
     assert asyncio.run(work()) == (2, ["python", "venom"], {"name": "python"}, ["python", "venom"], 2)

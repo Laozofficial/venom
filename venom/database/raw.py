@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable, Iterator
 
 from venom.database import Database, NoDatabaseConfigured
+from venom.support.awaitable import awaitable, syncCode
 
 
 class QueryException(RuntimeError):
@@ -277,6 +278,7 @@ class RawDatabaseManager:
 manager = RawDatabaseManager()
 
 
+@awaitable
 class DB:
     """The DB facade. Raw SQL on the built-in connections, or on the ORM's when one is registered."""
 
@@ -293,6 +295,14 @@ class DB:
     @staticmethod
     def selectOne(sql: str, bindings: list | tuple = ()) -> dict[str, Any] | None:
         return DB.connection().selectOne(sql, bindings)
+
+    @staticmethod
+    def cursor(sql: str, bindings: list | tuple = ()) -> Iterator[dict[str, Any]]:
+        """`for row in DB.cursor(sql):` one row at a time (`async for` in async code). The ORM's
+        connections stream the rows; the built-in ones read them all first."""
+        connection = DB.connection()
+        streams = getattr(connection, "cursor", None) if Database.hasConnections() else None
+        return iter(streams(sql, bindings)) if streams is not None else iter(connection.select(sql, bindings))
 
     @staticmethod
     def scalar(sql: str, bindings: list | tuple = ()) -> Any:
@@ -359,86 +369,87 @@ class DB:
     # built-in connections they run on a worker thread, so the event loop never waits for them.
 
     @staticmethod
-    def selectAsync(sql: str, bindings: list | tuple = ()) -> Awaitable[list[dict[str, Any]]]:
+    def _selectAsync(sql: str, bindings: list | tuple = ()) -> Awaitable[list[dict[str, Any]]]:
         return DB._awaitOn("select", sql, bindings)
 
     @staticmethod
-    def selectOneAsync(sql: str, bindings: list | tuple = ()) -> Awaitable[dict[str, Any] | None]:
+    def _selectOneAsync(sql: str, bindings: list | tuple = ()) -> Awaitable[dict[str, Any] | None]:
         return DB._awaitOn("selectOne", sql, bindings)
 
     @staticmethod
-    def scalarAsync(sql: str, bindings: list | tuple = ()) -> Awaitable[Any]:
+    def _scalarAsync(sql: str, bindings: list | tuple = ()) -> Awaitable[Any]:
         return DB._awaitOn("scalar", sql, bindings)
 
     @staticmethod
-    def insertAsync(sql: str, bindings: list | tuple = ()) -> Awaitable[bool]:
+    def _insertAsync(sql: str, bindings: list | tuple = ()) -> Awaitable[bool]:
         return DB._awaitOn("insert", sql, bindings)
 
     @staticmethod
-    def insertGetIdAsync(sql: str, bindings: list | tuple = (), sequence: str | None = None) -> Awaitable[Any]:
+    def _insertGetIdAsync(sql: str, bindings: list | tuple = (), sequence: str | None = None) -> Awaitable[Any]:
         return DB._awaitOn("insertGetId", sql, bindings, sequence)
 
     @staticmethod
-    def updateAsync(sql: str, bindings: list | tuple = ()) -> Awaitable[int]:
+    def _updateAsync(sql: str, bindings: list | tuple = ()) -> Awaitable[int]:
         return DB._awaitOn("update", sql, bindings)
 
     @staticmethod
-    def deleteAsync(sql: str, bindings: list | tuple = ()) -> Awaitable[int]:
+    def _deleteAsync(sql: str, bindings: list | tuple = ()) -> Awaitable[int]:
         return DB._awaitOn("delete", sql, bindings)
 
     @staticmethod
-    def statementAsync(sql: str, bindings: list | tuple = ()) -> Awaitable[bool]:
+    def _statementAsync(sql: str, bindings: list | tuple = ()) -> Awaitable[bool]:
         return DB._awaitOn("statement", sql, bindings)
 
     @staticmethod
-    def affectingStatementAsync(sql: str, bindings: list | tuple = ()) -> Awaitable[int]:
+    def _affectingStatementAsync(sql: str, bindings: list | tuple = ()) -> Awaitable[int]:
         return DB._awaitOn("affectingStatement", sql, bindings)
 
     @staticmethod
-    def unpreparedAsync(sql: str) -> Awaitable[bool]:
+    def _unpreparedAsync(sql: str) -> Awaitable[bool]:
         return DB._awaitOn("unprepared", sql)
 
     @staticmethod
-    def cursorAsync(sql: str, bindings: list | tuple = ()) -> AsyncIterator[dict[str, Any]]:
-        """`async for row in DB.cursorAsync(sql):` one row at a time. Needs VenomORM."""
-        return DB._ormConnection("DB.cursorAsync").cursorAsync(sql, bindings)
+    def _cursorAsync(sql: str, bindings: list | tuple = ()) -> AsyncIterator[dict[str, Any]]:
+        """`async for row in DB.cursor(sql):` one row at a time. Needs VenomORM."""
+        return DB._ormConnection("DB.cursor")._cursorAsync(sql, bindings)
 
     @staticmethod
-    def transactionAsync(callback: Callable[..., Any] | None = None, attempts: int = 1) -> Any:
-        """`await DB.transactionAsync(callback)` or `async with DB.transactionAsync():`. Needs VenomORM:
+    def _transactionAsync(callback: Callable[..., Any] | None = None, attempts: int = 1) -> Any:
+        """`await DB.transaction(callback)` or `async with DB.transaction():`. Needs VenomORM:
         a transaction has to stay on one connection, and the built-in ones belong to a thread."""
-        return DB._ormConnection("DB.transactionAsync").transactionAsync(callback, attempts)
+        return DB._ormConnection("DB.transaction")._transactionAsync(callback, attempts)
 
     @staticmethod
-    def beginTransactionAsync() -> Awaitable[None]:
-        return DB._ormConnection("DB.beginTransactionAsync").beginTransactionAsync()
+    def _beginTransactionAsync() -> Awaitable[None]:
+        return DB._ormConnection("DB.beginTransaction")._beginTransactionAsync()
 
     @staticmethod
-    def commitAsync() -> Awaitable[None]:
-        return DB._ormConnection("DB.commitAsync").commitAsync()
+    def _commitAsync() -> Awaitable[None]:
+        return DB._ormConnection("DB.commit")._commitAsync()
 
     @staticmethod
-    def rollBackAsync() -> Awaitable[None]:
-        return DB._ormConnection("DB.rollBackAsync").rollBackAsync()
+    def _rollBackAsync() -> Awaitable[None]:
+        return DB._ormConnection("DB.rollBack")._rollBackAsync()
 
     @staticmethod
-    def transactionLevelAsync() -> int:
+    def _transactionLevelAsync() -> int:
         """How deep the current async transaction is (sync transactions are counted apart)."""
-        return DB._ormConnection("DB.transactionLevelAsync").transactionLevelAsync()
+        return DB._ormConnection("DB.transactionLevel")._transactionLevelAsync()
 
     @staticmethod
-    async def disconnectAsync(name: str | None = None) -> None:
+    async def _disconnectAsync(name: str | None = None) -> None:
         """Close the async connections (every one, or the named one); the next query opens them again."""
         if Database.hasConnections():
-            await DB._ormManager("DB.disconnectAsync").disconnectAsync(name)
+            await DB._ormManager("DB.disconnect")._disconnectAsync(name)
         else:
-            DB.disconnect(name)
+            with syncCode():  # the store answers in place
+                DB.disconnect(name)
 
     @staticmethod
     def _awaitOn(method: str, *arguments: Any) -> Awaitable[Any]:
         """The connection's own async method when it has one, otherwise its sync one on a worker thread."""
         connection = DB.connection()
-        asyncMethod = getattr(connection, method + "Async", None)
+        asyncMethod = getattr(connection, "_" + method + "Async", None)
         if asyncMethod is not None:
             return asyncMethod(*arguments)
         from venom.support.asynchronous import runSync

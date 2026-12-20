@@ -8,6 +8,7 @@ import pytest
 
 from venom import Http
 from venom.http.client import ConnectionException, RequestException, StrayRequestException
+from venom.support.asynchronous import runAsync
 
 
 @pytest.fixture(autouse=True)
@@ -27,9 +28,9 @@ def test_async_verbs_go_through_an_httpx_async_transport():
 
     async def scenario():
         client = Http.withOptions({"transport": transport})
-        fetched = await client.withToken("secret").timeout(5).getAsync("https://api.test/users", {"page": 2})
-        posted = await Http.withOptions({"transport": transport}).postAsync("https://api.test/users", {"name": "Ada"})
-        removed = await Http.withOptions({"transport": transport}).deleteAsync("https://api.test/users/1")
+        fetched = await client.withToken("secret").timeout(5).get("https://api.test/users", {"page": 2})
+        posted = await Http.withOptions({"transport": transport}).post("https://api.test/users", {"name": "Ada"})
+        removed = await Http.withOptions({"transport": transport}).delete("https://api.test/users/1")
         return fetched, posted, removed
 
     fetched, posted, removed = asyncio.run(scenario())
@@ -44,7 +45,7 @@ def test_async_connection_errors_become_connection_exceptions():
         raise httpx.ConnectError("refused", request=request)
 
     with pytest.raises(ConnectionException):
-        asyncio.run(Http.withOptions({"transport": httpx.MockTransport(refuse)}).getAsync("https://down.test/"))
+        runAsync(lambda: Http.withOptions({"transport": httpx.MockTransport(refuse)}).get("https://down.test/"))
 
 
 def test_fakes_and_assertions_see_async_requests():
@@ -55,11 +56,11 @@ def test_fakes_and_assertions_see_async_requests():
     })
 
     async def scenario():
-        user = await Http.withToken("t").getAsync("https://github.com/users/ada")
-        first = await Http.getAsync("https://flaky.test/x")
-        second = await Http.getAsync("https://flaky.test/x")
+        user = await Http.withToken("t").get("https://github.com/users/ada")
+        first = await Http.get("https://flaky.test/x")
+        second = await Http.get("https://flaky.test/x")
         with pytest.raises(ConnectionException):
-            await Http.getAsync("https://down.test/x")
+            await Http.get("https://down.test/x")
         return user, first, second
 
     user, first, second = asyncio.run(scenario())
@@ -70,7 +71,7 @@ def test_fakes_and_assertions_see_async_requests():
     Http.newFactory()
     Http.fake({"echo.test/*": Http.response("ok")}).preventStrayRequests()
     with pytest.raises(StrayRequestException):
-        asyncio.run(Http.getAsync("https://stray.test/"))
+        runAsync(lambda: Http.get("https://stray.test/"))
 
 
 def test_async_retries_and_throw():
@@ -84,14 +85,14 @@ def test_async_retries_and_throw():
     Http.fake({"retry.test/*": unstable, "never.test/*": Http.response("down", 500), "conn.test/*": Http.failedConnection()})
 
     async def scenario():
-        response = await Http.retry(3, 100).getAsync("https://retry.test/x")
+        response = await Http.retry(3, 100).get("https://retry.test/x")
         with pytest.raises(RequestException):
-            await Http.retry(2, 0).getAsync("https://never.test/x")
-        kept = await Http.retry(2, 0, throw=False).getAsync("https://never.test/x")
+            await Http.retry(2, 0).get("https://never.test/x")
+        kept = await Http.retry(2, 0, throw=False).get("https://never.test/x")
         with pytest.raises(ConnectionException):
-            await Http.retry(2, 0).getAsync("https://conn.test/x")
+            await Http.retry(2, 0).get("https://conn.test/x")
         with pytest.raises(RequestException):
-            await Http.throw_().getAsync("https://never.test/y")
+            await Http.throw_().get("https://never.test/y")
         return response, kept
 
     response, kept = asyncio.run(scenario())
@@ -109,7 +110,7 @@ def test_async_retry_waits_without_blocking_the_loop():
             await asyncio.sleep(0.01)
 
     async def scenario():
-        request = Http.retry(2, 50).getAsync("https://slow.test/")
+        request = Http.retry(2, 50).get("https://slow.test/")
         response, _ = await asyncio.gather(request, ticker())
         return response
 
@@ -140,7 +141,7 @@ def test_middleware_sync_async_and_global_all_run_for_async_requests():
                       .withMiddleware(plainLayer)
                       .withMiddleware(asyncLayer)
                       .beforeSending(lambda request, options: seen.append("before sending"))
-                      .getAsync("https://mw.test/x"))
+                      .get("https://mw.test/x"))
 
     response = asyncio.run(scenario())
     assert response.json() == {"signed": "yes", "async": "yes"}
@@ -152,9 +153,9 @@ def test_pool_async_sends_every_request_together():
     Http.fake({"pool.test/*": lambda request: Http.response({"url": request.url()}), "down.test/*": Http.failedConnection()})
 
     async def scenario():
-        return await Http.poolAsync(lambda pool: [
+        return await Http.pool(lambda pool: [
             pool.as_("first").get("https://pool.test/1"),
-            pool.as_("second").withToken("x").getAsync("https://pool.test/2"),
+            pool.as_("second").withToken("x").get("https://pool.test/2"),
             pool.get("https://pool.test/3"),
             pool.as_("broken").get("https://down.test/"),
         ])
@@ -169,4 +170,4 @@ def test_a_sync_transport_on_the_factory_still_serves_async_requests():
     from venom.http.client import Response
 
     Http.factory.transport = lambda pending, request: Response(201, b"made", {}, request)
-    assert asyncio.run(Http.postAsync("https://custom.test/", {"a": 1})).created()
+    assert runAsync(lambda: Http.post("https://custom.test/", {"a": 1})).created()

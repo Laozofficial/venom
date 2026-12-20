@@ -15,7 +15,7 @@ A test method may be `async def`; it is awaited on an event loop of its own, tog
 
     class OrderTest(TestCase):
         async def test_total(this):
-            order = await Order.query().firstAsync()
+            order = await Order.query().first()
             this.assertEqual(order.total, 30)
 """
 

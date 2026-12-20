@@ -122,12 +122,12 @@ async def showOrder(order: Order, request: ctx.Request, page: int = 1):
 
 
 async def validated(request: ctx.Request):
-    data = request.validate({'title': 'required|min:3'})
+    data = await request.validate({'title': 'required|min:3'})
     return {'saved': data}
 
 
 async def validatedOnAThread(request: ctx.Request):
-    data = await request.validateAsync({'title': 'required|min:3'})
+    data = await request.validate({'title': 'required|min:3'})
     return {'saved': data, 'thread': threading.current_thread().name}
 
 
@@ -140,7 +140,7 @@ async def fails(request: ctx.Request):
 
 
 async def whoAmI(request: ctx.Request):
-    return {'id': auth().id(), 'check': auth().check()}
+    return {'id': await auth().id(), 'check': await auth().check()}
 
 
 def readContext():
@@ -156,7 +156,7 @@ async def stream(request: ctx.Request):
     yield 'first,'
     await asyncio.sleep(0)
     yield 'second,'
-    yield 'by ' + str(auth().id())
+    yield 'by ' + str(await auth().id())
 
 
 async def blocks(request: ctx.Request):
@@ -446,7 +446,7 @@ def test_a_precognitive_request_to_an_async_action_does_not_run_it(project):
 
 @Route.post('/precognitive').middleware('precognitive')
 async def precognitive(request: ctx.Request):
-    request.validate({'name': 'required'})
+    await request.validate({'name': 'required'})
     open('ran.log', 'a').write('ran')
     return 'stored'
 """

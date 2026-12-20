@@ -11,7 +11,7 @@ A transport is one method:
 
 The HTTP transports go through `sendHttp(request)` so tests can replace it without a network.
 
-Every transport also has `sendAsync(message)` for async code. SMTP talks to the server through
+Every transport also has `send(message)` for async code. SMTP talks to the server through
 aiosmtplib when it is installed (`venom install:async`); every other transport, and SMTP without
 aiosmtplib, runs its send() on a worker thread, so the event loop is never held up.
 """
@@ -35,20 +35,22 @@ from pathlib import Path
 from typing import Any, Callable
 
 from venom.mail.message import Message, SentMessage
-from venom.support.asynchronous import runSync
+from venom.support.asynchronous import isAsync, runSync
+from venom.support.awaitable import awaitable, syncCode
 
 
 class TransportException(RuntimeError):
     """A transport could not deliver. The failover transport catches these and tries the next one."""
 
 
+@awaitable
 class Transport:
     name = "transport"
 
     def send(this, message: Message) -> SentMessage:
         raise NotImplementedError
 
-    async def sendAsync(this, message: Message) -> SentMessage:
+    async def _sendAsync(this, message: Message) -> SentMessage:
         """send() for async code. A transport with an async client overrides this; the rest run send()
         on a worker thread."""
         return await runSync(this.send, message)
@@ -57,12 +59,14 @@ class Transport:
         return this.name
 
 
-async def sendWithTransportAsync(transport: Any, message: Message) -> SentMessage:
-    """transport.sendAsync(message), or for a transport of your own that is not a Transport, its
+async def _sendWithTransportAsync(transport: Any, message: Message) -> SentMessage:
+    """transport.send(message), or for a transport of your own that is not a Transport, its
     send() on a worker thread."""
-    sendAsync = getattr(transport, "sendAsync", None)
+    sendAsync = getattr(transport, "_sendAsync", None)
     if sendAsync is not None:
         return await sendAsync(message)
+    if isAsync(transport.send):              # a transport of your own written as `async def send`
+        return await transport.send(message)
     return await runSync(transport.send, message)
 
 
@@ -119,6 +123,7 @@ def _failed(service: str, response: HttpResponse) -> TransportException:
 
 # SMTP -------------------------------------------------------------------------------------------------
 
+@awaitable
 class SmtpTransport(Transport):
     name = "smtp"
 
@@ -172,14 +177,14 @@ class SmtpTransport(Transport):
             raise this._failure(error) from error
         return SentMessage(message)
 
-    async def sendAsync(this, message: Message) -> SentMessage:
+    async def _sendAsync(this, message: Message) -> SentMessage:
         """On the event loop through aiosmtplib, with the same encryption rules as send(): ssl from the
         start, tls by STARTTLS, and STARTTLS whenever the server offers it when nothing is set.
         Without aiosmtplib, send() runs on a worker thread instead."""
         try:
             import aiosmtplib  # type: ignore[import-not-found]
         except ImportError:
-            return await super().sendAsync(message)
+            return await super()._sendAsync(message)
         recipients = this._recipients(message)
         try:
             await aiosmtplib.send(
@@ -244,6 +249,7 @@ class LogTransport(Transport):
 
 # Array ------------------------------------------------------------------------------------------------
 
+@awaitable
 class ArrayTransport(Transport):
     """Keeps every message in memory, for tests: `Mail.mailer('array').transport().messages()`."""
 
@@ -256,8 +262,9 @@ class ArrayTransport(Transport):
         this._messages.append(message)
         return SentMessage(message)
 
-    async def sendAsync(this, message: Message) -> SentMessage:
-        return this.send(message)
+    async def _sendAsync(this, message: Message) -> SentMessage:
+        with syncCode():  # the store answers in place
+            return this.send(message)
 
     def messages(this) -> list[Message]:
         return list(this._messages)
@@ -268,6 +275,7 @@ class ArrayTransport(Transport):
 
 # Failover and round robin -----------------------------------------------------------------------------
 
+@awaitable
 class FailoverTransport(Transport):
     name = "failover"
 
@@ -294,16 +302,17 @@ class FailoverTransport(Transport):
                 this._markFailed(position, transport, error, errors)
         raise TransportException("All mailers failed. " + " | ".join(errors))
 
-    async def sendAsync(this, message: Message) -> SentMessage:
+    async def _sendAsync(this, message: Message) -> SentMessage:
         errors: list[str] = []
         for position, transport in this._candidates():
             try:
-                return await sendWithTransportAsync(transport, message)
+                return await _sendWithTransportAsync(transport, message)
             except Exception as error:  # noqa: BLE001
                 this._markFailed(position, transport, error, errors)
         raise TransportException("All mailers failed. " + " | ".join(errors))
 
 
+@awaitable
 class RoundRobinTransport(Transport):
     name = "roundrobin"
 
@@ -335,11 +344,11 @@ class RoundRobinTransport(Transport):
                 this._markFailed(position, transport, error, errors)
         raise TransportException("All mailers failed. " + " | ".join(errors))
 
-    async def sendAsync(this, message: Message) -> SentMessage:
+    async def _sendAsync(this, message: Message) -> SentMessage:
         errors: list[str] = []
         for position, transport in this._nextCandidates():
             try:
-                return await sendWithTransportAsync(transport, message)
+                return await _sendWithTransportAsync(transport, message)
             except Exception as error:  # noqa: BLE001
                 this._markFailed(position, transport, error, errors)
         raise TransportException("All mailers failed. " + " | ".join(errors))

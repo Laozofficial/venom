@@ -1,4 +1,4 @@
-"""Async notifications: notifyAsync and Notification.sendAsync go out through the async mailer and channels."""
+"""Async notifications: notifyAsync and Notification.send go out through the async mailer and channels."""
 
 import asyncio
 import threading
@@ -9,6 +9,7 @@ from venom.events import Dispatcher, Event
 from venom.mail import Mail
 from venom.mail.mailer import MailManager
 from venom.notifications import MailMessage, Notifiable, Notification, NotificationFacade
+from venom.support.asynchronous import runAsync
 
 
 class User(Notifiable):
@@ -32,17 +33,14 @@ class PlainChannel:
 
 
 class AwaitedChannel:
-    """A channel with sendAsync: it is awaited."""
+    """A channel written as `async def send`: it is awaited."""
 
     sent: list = []
 
-    async def sendAsync(this, notifiable, notification):
+    async def send(this, notifiable, notification):
         await asyncio.sleep(0)
         AwaitedChannel.sent.append((notifiable.id, notification.id))
         return "awaited"
-
-    def send(this, notifiable, notification):
-        raise AssertionError("the async path should not call send()")
 
 
 class InvoicePaid(Notification):
@@ -78,7 +76,7 @@ def test_notify_async_sends_on_every_channel_and_fires_the_events():
     Event.listen("notification.sent", lambda notifiable, notification, channel, response: events.append(("sent", response is not None)))
     ada = User(1, "ada@example.com", "Ada")
 
-    asyncio.run(ada.notifyAsync(InvoicePaid(50)))
+    runAsync(lambda: ada.notify(InvoicePaid(50)))
     message = Mail.mailer("array").transport().messages()[0]
     assert message.getSubject() == "Invoice paid" and [address.email for address in message.getTo()] == ["ada@example.com"]
     assert PlainChannel.sent[0][:2] == (1, 50) and PlainChannel.sent[0][2] != threading.get_ident()
@@ -89,13 +87,13 @@ def test_notify_async_sends_on_every_channel_and_fires_the_events():
 
 def test_a_sending_listener_can_stop_a_channel_in_async_code():
     Event.listen("notification.sending", lambda notifiable, notification, channel: False if channel == "mail" else None)
-    asyncio.run(Notification.sendAsync([User(1, "ada@example.com", "Ada"), User(2, "bob@example.com", "Bob")], InvoicePaid(5)))
+    runAsync(lambda: Notification.send([User(1, "ada@example.com", "Ada"), User(2, "bob@example.com", "Bob")], InvoicePaid(5)))
     assert Mail.mailer("array").transport().messages() == []
     assert [entry[0] for entry in PlainChannel.sent] == [1, 2] and len(AwaitedChannel.sent) == 2
 
 
 def test_on_demand_and_send_now_async():
-    asyncio.run(NotificationFacade.route("mail", "ops@example.com").notifyNowAsync(InvoicePaid(9), ["mail"]))
+    runAsync(lambda: NotificationFacade.route("mail", "ops@example.com").notifyNow(InvoicePaid(9), ["mail"]))
     message = Mail.mailer("array").transport().messages()[0]
     assert [address.email for address in message.getTo()] == ["ops@example.com"] and PlainChannel.sent == []
 
@@ -105,8 +103,8 @@ def test_notification_fake_records_async_sends():
     ada = User(1, "ada@example.com", "Ada")
 
     async def scenario():
-        await ada.notifyAsync(InvoicePaid(50))
-        await NotificationFacade.sendNowAsync(ada, InvoicePaid(60), ["mail"])
+        await ada.notify(InvoicePaid(50))
+        await NotificationFacade.sendNow(ada, InvoicePaid(60), ["mail"])
 
     asyncio.run(scenario())
     NotificationFacade.assertSentTo(ada, InvoicePaid, lambda notification: notification.amount == 50)

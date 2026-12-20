@@ -27,6 +27,7 @@ import threading
 import time
 import uuid as uuidLibrary
 from typing import Any, Callable
+from venom.support.awaitable import awaitable
 
 
 def _now() -> int:
@@ -37,6 +38,7 @@ def _now() -> int:
 _localCallbacks: dict[str, dict[str, list[Callable]]] = {}
 
 
+@awaitable
 class Batch:
     """One batch as stored: counts, options and the actions on it."""
 
@@ -58,7 +60,7 @@ class Batch:
     def fresh(this) -> "Batch | None":
         return this.repository.find(this.id)
 
-    async def freshAsync(this) -> "Batch | None":
+    async def _freshAsync(this) -> "Batch | None":
         return await runSync(this.fresh)
 
     def processedJobs(this) -> int:
@@ -84,14 +86,14 @@ class Batch:
         this.repository.cancel(this.id)
         this.cancelledAt = _now()
 
-    async def cancelAsync(this) -> None:
+    async def _cancelAsync(this) -> None:
         await runSync(this.cancel)
 
     def delete(this) -> None:
         this.repository.delete(this.id)
         _localCallbacks.pop(this.id, None)
 
-    async def deleteAsync(this) -> None:
+    async def _deleteAsync(this) -> None:
         await runSync(this.delete)
 
     def add(this, jobs: list[Any]) -> "Batch":
@@ -101,7 +103,7 @@ class Batch:
         _pushJobs(this.id, jobs, this.options)
         return this.fresh() or this
 
-    async def addAsync(this, jobs: list[Any]) -> "Batch":
+    async def _addAsync(this, jobs: list[Any]) -> "Batch":
         """add() from async code: the batch store and the queue are written on a worker thread."""
         return await runSync(this.add, jobs)
 
@@ -180,6 +182,7 @@ def _pushJobs(batchId: str, jobs: list[Any], options: dict[str, Any]) -> None:
         Bus.dispatcher.dispatchToQueue(job)
 
 
+@awaitable
 class PendingBatch:
     """What Bus.batch() returns: set the callbacks and options, then dispatch()."""
 
@@ -254,13 +257,13 @@ class PendingBatch:
     def dispatchIf(this, condition: Any) -> Batch | None:
         return this.dispatch() if condition else None
 
-    async def dispatchAsync(this) -> Batch:
-        """`batch = await Bus.batch([...]).dispatchAsync()`: the batch is stored and its jobs queued on a
+    async def _dispatchAsync(this) -> Batch:
+        """`batch = await Bus.batch([...]).dispatch()`: the batch is stored and its jobs queued on a
         worker thread, so the event loop never waits for them."""
         return await runSync(this.dispatch)
 
-    async def dispatchIfAsync(this, condition: Any) -> Batch | None:
-        return await this.dispatchAsync() if condition else None
+    async def _dispatchIfAsync(this, condition: Any) -> Batch | None:
+        return await this._dispatchAsync() if condition else None
 
 
 class Batchable:

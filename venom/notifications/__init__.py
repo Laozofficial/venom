@@ -23,9 +23,9 @@ Channels: mail, database (venom notifications:table), broadcast (through venom.b
 plus any class with send(notifiable, notification) or Notification.extend(). A notification that
 inherits ShouldQueue goes through the queue. Notification.fake() carries the assertions.
 
-Async code awaits the same calls: `await user.notifyAsync(InvoicePaid(invoice))`,
-`await Notification.sendAsync(users, notification)`. Mail goes out through the mailer's sendAsync;
-a channel with a sendAsync(notifiable, notification) of its own is awaited, and any other channel
+Async code awaits the same calls: `await user.notify(InvoicePaid(invoice))`,
+`await Notification.send(users, notification)`. Mail goes out through the mailer's send;
+a channel with a send(notifiable, notification) of its own is awaited, and any other channel
 (database, broadcast, Slack, Vonage, yours) runs its send() on a worker thread.
 """
 
@@ -37,7 +37,8 @@ import uuid as uuidLibrary
 from typing import Any, Callable, Iterable
 
 from venom.contracts import ShouldQueue
-from venom.support.asynchronous import runSync
+from venom.support.asynchronous import isAsync, runSync
+from venom.support.awaitable import awaitable
 
 
 def _classPath(target: Any) -> str:
@@ -394,6 +395,7 @@ class Notification:
         return NotificationFacade.fake()
 
 
+@awaitable
 class AnonymousNotifiable:
     """Notification.route('mail', 'x@example.com').route('slack', hook).notify(notification)."""
 
@@ -415,16 +417,17 @@ class AnonymousNotifiable:
     def notifyNow(this, notification: Notification, channels: list[Any] | None = None) -> None:
         NotificationFacade.sendNow(this, notification, channels)
 
-    async def notifyAsync(this, notification: Notification) -> None:
-        await NotificationFacade.sendAsync(this, notification)
+    async def _notifyAsync(this, notification: Notification) -> None:
+        await NotificationFacade._sendAsync(this, notification)
 
-    async def notifyNowAsync(this, notification: Notification, channels: list[Any] | None = None) -> None:
-        await NotificationFacade.sendNowAsync(this, notification, channels)
+    async def _notifyNowAsync(this, notification: Notification, channels: list[Any] | None = None) -> None:
+        await NotificationFacade._sendNowAsync(this, notification, channels)
 
     def getKey(this) -> Any:
         return None
 
 
+@awaitable
 class Notifiable:
     """Mix into a model: user.notify(...), user.notifications(), user.unreadNotifications()."""
 
@@ -434,12 +437,12 @@ class Notifiable:
     def notifyNow(this, notification: Notification, channels: list[Any] | None = None) -> None:
         NotificationFacade.sendNow(this, notification, channels)
 
-    async def notifyAsync(this, notification: Notification) -> None:
+    async def _notifyAsync(this, notification: Notification) -> None:
         """notify() for async code: queued as notify() would be, or sent without blocking the event loop."""
-        await NotificationFacade.sendAsync(this, notification)
+        await NotificationFacade._sendAsync(this, notification)
 
-    async def notifyNowAsync(this, notification: Notification, channels: list[Any] | None = None) -> None:
-        await NotificationFacade.sendNowAsync(this, notification, channels)
+    async def _notifyNowAsync(this, notification: Notification, channels: list[Any] | None = None) -> None:
+        await NotificationFacade._sendNowAsync(this, notification, channels)
 
     def routeNotificationFor(this, channel: str, notification: Any = None) -> Any:
         method = getattr(this, f"routeNotificationFor{channel[:1].upper()}{channel[1:]}", None)
@@ -502,6 +505,7 @@ def _morphClass(target: Any) -> str:
 # Channels -----------------------------------------------------------------------------------------------------
 
 
+@awaitable
 class MailChannel:
     def send(this, notifiable: Any, notification: Notification) -> Any:
         outgoing = this._mailable(notifiable, notification)
@@ -510,13 +514,13 @@ class MailChannel:
         mailer, mailable = outgoing
         return mailer.send(mailable)
 
-    async def sendAsync(this, notifiable: Any, notification: Notification) -> Any:
-        """The mailable is made on a worker thread (toMail may read the database), then sent with sendAsync."""
+    async def _sendAsync(this, notifiable: Any, notification: Notification) -> Any:
+        """The mailable is made on a worker thread (toMail may read the database), then sent with send."""
         outgoing = await runSync(this._mailable, notifiable, notification)
         if outgoing is None:
             return None
         mailer, mailable = outgoing
-        return await mailer.sendAsync(mailable)
+        return await mailer._sendAsync(mailable)
 
     def _mailable(this, notifiable: Any, notification: Notification) -> tuple[Any, Any] | None:
         """The mailer and the mailable for this notification, or None when there is nothing to send or nobody to send it to."""
@@ -679,6 +683,7 @@ def _channelName(channel: Any) -> str:
 # Sending ------------------------------------------------------------------------------------------------------
 
 
+@awaitable
 class NotificationSender:
     def __init__(this, manager: ChannelManager) -> None:
         this.manager = manager
@@ -720,31 +725,33 @@ class NotificationSender:
 
     # Async: the same deliveries, events and channels, awaited.
 
-    async def sendAsync(this, notifiables: Any, notification: Notification) -> None:
+    async def _sendAsync(this, notifiables: Any, notification: Notification) -> None:
         notifiables = this._formatNotifiables(notifiables)
         if isinstance(notification, ShouldQueue):
             return await runSync(this.queueNotification, notifiables, notification)
-        await this.sendNowAsync(notifiables, notification)
+        await this._sendNowAsync(notifiables, notification)
 
-    async def sendNowAsync(this, notifiables: Any, notification: Notification, channels: list[Any] | None = None) -> None:
+    async def _sendNowAsync(this, notifiables: Any, notification: Notification, channels: list[Any] | None = None) -> None:
         for notifiable, copy, channel in this._deliveries(notifiables, notification, channels):
-            await this.sendToNotifiableAsync(notifiable, copy, channel)
+            await this._sendToNotifiableAsync(notifiable, copy, channel)
 
-    async def sendToNotifiableAsync(this, notifiable: Any, notification: Notification, channel: Any) -> None:
+    async def _sendToNotifiableAsync(this, notifiable: Any, notification: Notification, channel: Any) -> None:
         from venom.events import Event
 
         name = _channelName(channel)
         if not notification.shouldSend(notifiable, name):
             return
-        if await Event.untilAsync("notification.sending", [notifiable, notification, name]) is False:
+        if await Event._untilAsync("notification.sending", [notifiable, notification, name]) is False:
             return
         driver = this.manager.driver(channel)
-        sendAsync = getattr(driver, "sendAsync", None)
+        sendAsync = getattr(driver, "_sendAsync", None)
         if sendAsync is not None:
             response = await sendAsync(notifiable, notification)
+        elif isAsync(driver.send):          # a channel of your own written as `async def send`
+            response = await driver.send(notifiable, notification)
         else:
             response = await runSync(driver.send, notifiable, notification)
-        await Event.dispatchAsync("notification.sent", [notifiable, notification, name, response])
+        await Event._dispatchAsync("notification.sent", [notifiable, notification, name, response])
 
     def queueNotification(this, notifiables: Any, notification: Notification) -> None:
         from venom.queue import Bus
@@ -971,6 +978,7 @@ def _wantedName(wanted: Any) -> str:
     return str(wanted) if isinstance(wanted, str) else type(wanted).__name__
 
 
+@awaitable
 class NotificationFacade:
     channels = ChannelManager()
     sender = NotificationSender(channels)
@@ -990,16 +998,16 @@ class NotificationFacade:
         cls.sender.sendNow(notifiables, notification, channels)
 
     @classmethod
-    async def sendAsync(cls, notifiables: Any, notification: Notification) -> None:
+    async def _sendAsync(cls, notifiables: Any, notification: Notification) -> None:
         if cls._recordedByFake(notifiables, notification):
             return
-        await cls.sender.sendAsync(notifiables, notification)
+        await cls.sender._sendAsync(notifiables, notification)
 
     @classmethod
-    async def sendNowAsync(cls, notifiables: Any, notification: Notification, channels: list[Any] | None = None) -> None:
+    async def _sendNowAsync(cls, notifiables: Any, notification: Notification, channels: list[Any] | None = None) -> None:
         if cls._recordedByFake(notifiables, notification, channels):
             return
-        await cls.sender.sendNowAsync(notifiables, notification, channels)
+        await cls.sender._sendNowAsync(notifiables, notification, channels)
 
     @classmethod
     def _recordedByFake(cls, notifiables: Any, notification: Notification, channels: list[Any] | None = None) -> bool:
@@ -1113,7 +1121,7 @@ class NotificationFacade:
 def _facadeOnTheBaseClass() -> None:
     """Laravel has a Notification base class and a Notification facade. One import covers both here:
     `class InvoicePaid(Notification)` and `Notification.send(users, InvoicePaid())`."""
-    for name in ["send", "sendNow", "sendAsync", "sendNowAsync", "route", "routes", "channel", "driver", "extend", "fake", "restore", "assertSentTo",
+    for name in ["send", "sendNow", "_sendAsync", "_sendNowAsync", "route", "routes", "channel", "driver", "extend", "fake", "restore", "assertSentTo",
                  "assertSentToTimes", "assertNotSentTo", "assertNothingSent", "assertNothingSentTo", "assertSentTimes",
                  "assertCount", "assertSentOnDemand", "assertSentOnDemandTimes", "assertSentVia", "assertNotSentVia", "sent", "sentTo", "sentNotifications"]:
         setattr(Notification, name, classmethod(_delegate(name)))

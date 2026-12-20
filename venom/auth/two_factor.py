@@ -32,6 +32,7 @@ import struct
 import time
 from typing import Any
 from urllib.parse import quote
+from venom.support.awaitable import teachOnWorkerThread
 
 LOGIN_ID_KEY = "login.id"
 LOGIN_REMEMBER_KEY = "login.remember"
@@ -332,23 +333,10 @@ def markPasswordConfirmed(request: Any) -> None:
     request.session().put("auth.password_confirmed_at", int(time.time()))
 
 
-# Async: the calls that save the user or sign in have awaited versions, on a worker thread:
-# `await user.confirmTwoFactorAuthenticationAsync(code)`, `await TwoFactor.attemptAsync(request, code)`.
+# Async: in async code the calls that save the user or sign in are awaited, on a worker thread:
+# `await user.confirmTwoFactorAuthentication(code)`, `await TwoFactor.attempt(request, code)`.
 
-def _onWorkerThread(name: str) -> Any:
-    async def method(owner: Any, *args: Any, **kwargs: Any) -> Any:
-        from venom.support.asynchronous import runSync
-
-        return await runSync(getattr(owner, name), *args, **kwargs)
-
-    method.__name__ = method.__qualname__ = name + "Async"
-    method.__doc__ = f"{name}() for async code, on a worker thread."
-    return method
-
-
-for _name in ("enableTwoFactorAuthentication", "confirmTwoFactorAuthentication", "disableTwoFactorAuthentication",
-              "verifyTwoFactorCode", "useRecoveryCode", "generateNewRecoveryCodes"):
-    setattr(TwoFactorAuthenticatable, _name + "Async", _onWorkerThread(_name))
-
-for _name in ("required", "challenge", "challengedUser", "attempt"):
-    setattr(TwoFactor, _name + "Async", classmethod(_onWorkerThread(_name)))
+teachOnWorkerThread(TwoFactorAuthenticatable, ("enableTwoFactorAuthentication", "confirmTwoFactorAuthentication",
+                                                "disableTwoFactorAuthentication", "verifyTwoFactorCode", "useRecoveryCode",
+                                                "generateNewRecoveryCodes"))
+teachOnWorkerThread(TwoFactor, ("required", "challenge", "challengedUser", "attempt"))

@@ -8,6 +8,7 @@ from venom.foundation.context import Context
 from venom.http.core_middleware import StartSession
 from venom.session import ArraySessionStore, FileSessionStore, RedisSessionStore, Session, SessionManager
 from venom.support.redis import RedisClient
+from venom.support.asynchronous import runAsync
 
 
 class FakeRequest:
@@ -40,30 +41,29 @@ class FakeCookies:
 
 
 async def roundTrip(store) -> tuple:
-    session = await Session(store).startAsync()
+    session = await Session(store).start()
     session.put("cart", ["apple"])
     session.flash("status", "Saved!")
-    await session.saveAsync()
-    again = await Session(store, session.getId()).startAsync()
+    await session.save()
+    again = await Session(store, session.getId()).start()
     oldId = again.getId()
-    await again.regenerateAsync(destroy=True)
-    gone = await store.readAsync(oldId)
+    await again.regenerate(destroy=True)
+    gone = await store.read(oldId)
     return again.get("cart"), again.get("status"), again.has("_token"), gone, again.getId() != oldId
 
 
 def test_array_and_file_sessions_load_and_save_async(tmp_path):
     expected = (["apple"], "Saved!", True, None, True)
-    assert asyncio.run(roundTrip(ArraySessionStore())) == expected
+    assert runAsync(lambda: roundTrip(ArraySessionStore())) == expected
 
-    store = FileSessionStore(tmp_path / "sessions")
     threads = set()
-    original = store.read
 
-    def recordingRead(identifier):
-        threads.add(threading.get_ident())
-        return original(identifier)
+    class RecordingStore(FileSessionStore):
+        def read(this, identifier):
+            threads.add(threading.get_ident())
+            return super().read(identifier)
 
-    store.read = recordingRead
+    store = RecordingStore(tmp_path / "sessions")
     assert asyncio.run(roundTrip(store)) == expected
     assert threads and threading.get_ident() not in threads
 
@@ -79,7 +79,7 @@ def test_redis_sessions_use_redis_asyncio(monkeypatch):
 def test_the_manager_starts_and_finishes_a_request_async():
     manager = SessionManager({"driver": "array", "lottery": [1, 1]}, "Shop", appKey="base64:dGVzdGtleXRlc3RrZXl0ZXN0a2V5dGVzdGtleTEyMzQ=")
     gcCalls = []
-    manager._array.gcAsync = lambda minutes: _record(gcCalls, minutes)
+    manager._array.gc = gcCalls.append
 
     async def firstVisit():
         with Context(FakeRequest()) as requestContext:
@@ -96,13 +96,9 @@ def test_the_manager_starts_and_finishes_a_request_async():
 
     async def secondVisit():
         with Context(FakeRequest()):
-            return await manager.fromRequestAsync(FakeRequest({manager.cookieName: cookie}))
+            return await manager.fromRequest(FakeRequest({manager.cookieName: cookie}))
 
     assert asyncio.run(secondVisit()).get("name") == "Ada"
-
-
-async def _record(calls, value):
-    calls.append(value)
 
 
 def test_start_session_handle_async_wraps_an_async_action(monkeypatch):
