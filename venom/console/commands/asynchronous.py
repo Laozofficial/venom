@@ -24,6 +24,10 @@ from venom.console.commands.make.generator import stubPath
 
 FRAMEWORK_PACKAGE = "venom-framework"
 ORM_PACKAGE = "venom-orm"
+# The first releases with async in them. An app made earlier has a lower minimum in its
+# requirements, and pip would keep the older release installed, extras or not.
+FRAMEWORK_MINIMUM = "0.0.21"
+ORM_MINIMUM = "0.0.11"
 # The venom-orm extra with the async driver of each database driver
 ORM_EXTRAS = {
     "sqlite": "async-sqlite",
@@ -49,10 +53,10 @@ class InstallAsyncCommand(ProjectCommand):
         unchanged: list[str] = []
 
         driver = defaultDatabaseDriver(root)
-        requirements = [f"{FRAMEWORK_PACKAGE}[async]"]
+        requirements = [f"{FRAMEWORK_PACKAGE}[async]>={FRAMEWORK_MINIMUM}"]
         extra = ORM_EXTRAS.get(driver or "")
         if extra:
-            requirements.append(f"{ORM_PACKAGE}[{extra}]")
+            requirements.append(f"{ORM_PACKAGE}[{extra}]>={ORM_MINIMUM}")
 
         this.addToPyproject(root, requirements, changed, unchanged)
         this.addToRequirementsFile(root, requirements, changed, unchanged)
@@ -207,13 +211,55 @@ def _split(requirement: str) -> tuple[str, list[str], str]:
 
 
 def withExtras(existing: str, wanted: str) -> str:
-    """The existing requirement with the wanted one's extras added, its version kept."""
+    """The existing requirement with the wanted one's extras added. Its versions are kept, except
+    a minimum (or a pin) below the wanted minimum, which is raised to it: the older release does
+    not have the extras."""
     name, extras, rest = _split(existing)
-    _wantedName, wantedExtras, _wantedRest = _split(wanted)
+    _wantedName, wantedExtras, wantedRest = _split(wanted)
     missing = [extra for extra in wantedExtras if extra not in extras]
-    if not missing:
+    raisedRest = _withMinimum(rest, _minimumOf(wantedRest))
+    if not missing and raisedRest == rest:
         return existing
-    return f"{name}[{','.join(extras + missing)}]{rest}"
+    extrasText = f"[{','.join(extras + missing)}]" if extras or missing else ""
+    return f"{name}{extrasText}{raisedRest}"
+
+
+def _minimumOf(specifiers: str) -> str | None:
+    found = re.search(r">=\s*([0-9][0-9A-Za-z.]*)", specifiers.split(";", 1)[0])
+    return found.group(1) if found else None
+
+
+def _versionKey(version: str) -> tuple:
+    try:
+        from packaging.version import Version
+
+        return (Version(version),)
+    except Exception:  # noqa: BLE001  (packaging missing, or a version it cannot read)
+        return (tuple(int(part) if part.isdigit() else 0 for part in version.split(".")),)
+
+
+def _withMinimum(rest: str, minimum: str | None) -> str:
+    """The version part of a requirement with its minimum raised to `minimum` when lower. A pin
+    (==, ~=) below it becomes the minimum; an entry with no minimum gets one. Markers stay."""
+    if minimum is None:
+        return rest
+    specifiers, separator, marker = rest.partition(";")
+    trailing = specifiers[len(specifiers.rstrip()):]
+    parts = [part.strip() for part in specifiers.split(",") if part.strip()]
+    lowerBound = None
+    for position, part in enumerate(parts):
+        found = re.match(r"(>=|==|~=)\s*([0-9][0-9A-Za-z.*]*)$", part)
+        if found is None:
+            continue
+        lowerBound = position
+        version = found.group(2).rstrip(".*")
+        if _versionKey(version) < _versionKey(minimum):
+            parts[position] = f">={minimum}"
+        break
+    if lowerBound is None:
+        parts.insert(0, f">={minimum}")
+    rebuilt = ",".join(parts) + trailing
+    return rebuilt + separator + marker if separator else rebuilt
 
 
 def addRequirementsToPyproject(text: str, requirements: list[str]) -> str | None:
