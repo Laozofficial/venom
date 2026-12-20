@@ -268,6 +268,20 @@ class PendingDispatch:
             this.dispatch()
 
 
+class SkippedDispatch:
+    """What dispatchIfAsync gives back when the condition says no: options can still be chained
+    (`.onQueue('audio')`), and awaiting it sends nothing. The job is never built."""
+
+    def __getattr__(this, name: str) -> Any:
+        return lambda *args, **kwargs: this
+
+    def __await__(this):
+        return this._nothing().__await__()
+
+    async def _nothing(this) -> None:
+        return None
+
+
 class Job(Queueable, InteractsWithQueue, ShouldQueue):
     """A queued job. Subclass, add __init__ and handle(). Add failed(exception) to hear about failure."""
 
@@ -289,8 +303,22 @@ class Job(Queueable, InteractsWithQueue, ShouldQueue):
         return None if condition else PendingDispatch(cls(*args, **kwargs))
 
     @classmethod
+    def dispatchIfAsync(cls, condition: Any, *args: Any, **kwargs: Any) -> "PendingDispatch | SkippedDispatch":
+        """`await ProcessPodcast.dispatchIfAsync(podcast.ready, podcast)`: awaiting sends it when condition holds."""
+        return PendingDispatch(cls(*args, **kwargs)) if condition else SkippedDispatch()
+
+    @classmethod
+    def dispatchUnlessAsync(cls, condition: Any, *args: Any, **kwargs: Any) -> "PendingDispatch | SkippedDispatch":
+        return SkippedDispatch() if condition else PendingDispatch(cls(*args, **kwargs))
+
+    @classmethod
     def dispatchSync(cls, *args: Any, **kwargs: Any) -> Any:
         return Bus.dispatcher.dispatchSync(cls(*args, **kwargs))
+
+    @classmethod
+    async def dispatchSyncAsync(cls, *args: Any, **kwargs: Any) -> Any:
+        """Run the job now, in this process, from async code: an async handle() is awaited."""
+        return await Bus.dispatcher.dispatchSyncAsync(cls(*args, **kwargs))
 
     @classmethod
     def dispatchAfterResponse(cls, *args: Any, **kwargs: Any) -> Any:
@@ -339,6 +367,10 @@ class PendingChain:
         if this.catchCallbacks:
             first.__dict__["chainCatchCallbacks"] = list(this.catchCallbacks)
         return PendingDispatch(first)
+
+    def dispatchAsync(this, *args: Any, **kwargs: Any) -> PendingDispatch:
+        """`await Bus.chain([...]).dispatchAsync()`: awaiting sends the first job, which carries the rest."""
+        return this.dispatch(*args, **kwargs)
 
 
 class CallQueuedListener(Job):
@@ -848,6 +880,25 @@ class RedisQueue(QueueConnection):
         this.client.command("DEL", key, key + ":delayed", key + ":reserved", key + ":notify")
         return total
 
+    async def sizeAsync(this, queue: str | None = None) -> int:
+        redis = this._asyncRedis()
+        if redis is None:
+            return await runSync(this.size, queue)
+        key = this.key(queue)
+        total = 0
+        for command, target in (("LLEN", key), ("ZCARD", key + ":delayed"), ("ZCARD", key + ":reserved")):
+            total += int(await redis.command(command, target) or 0)
+        return total
+
+    async def clearAsync(this, queue: str | None = None) -> int:
+        redis = this._asyncRedis()
+        if redis is None:
+            return await runSync(this.clear, queue)
+        key = this.key(queue)
+        total = await this.sizeAsync(queue)
+        await redis.command("DEL", key, key + ":delayed", key + ":reserved", key + ":notify")
+        return total
+
     def _migrate(this, source: str, target: str) -> None:
         due = this.client.command("ZRANGEBYSCORE", source, "-inf", _now())
         for payload in due or []:
@@ -1341,6 +1392,11 @@ class BusDispatcher:
             return this._fake.recordDispatchedSync(job)
         return this.dispatchNow(job)
 
+    async def dispatchSyncAsync(this, job: Any) -> Any:
+        if this._fake is not None and this._fake.shouldFake(job):
+            return this._fake.recordDispatchedSync(job)
+        return await this.dispatchNowAsync(job)
+
     def _acquireUniqueLock(this, job: Any) -> bool:
         return bool(this._uniqueLock(job).get())
 
@@ -1352,6 +1408,11 @@ class BusDispatcher:
     def dispatchNow(this, job: Any) -> Any:
         connection = SyncQueue({"driver": "sync"}, "sync")
         connection.push(job)
+        return None
+
+    async def dispatchNowAsync(this, job: Any) -> Any:
+        connection = SyncQueue({"driver": "sync"}, "sync")
+        await connection.pushAsync(job)
         return None
 
     def dispatchToQueue(this, job: Any) -> Any:
@@ -1414,6 +1475,9 @@ class BusDispatcher:
         from venom.queue.batching import batchRepository
 
         return batchRepository().find(batchId)
+
+    async def findBatchAsync(this, batchId: str) -> Any:
+        return await runSync(this.findBatch, batchId)
 
     def hasCommandHandler(this, job: Any) -> bool:
         return hasattr(job, "handle")
@@ -1530,8 +1594,20 @@ class BusFacade:
         return cls.dispatcher.dispatchSync(job)
 
     @classmethod
+    async def dispatchSyncAsync(cls, job: Any) -> Any:
+        return await cls.dispatcher.dispatchSyncAsync(job)
+
+    @classmethod
     def dispatchNow(cls, job: Any) -> Any:
         return cls.dispatcher.dispatchNow(job)
+
+    @classmethod
+    async def dispatchNowAsync(cls, job: Any) -> Any:
+        return await cls.dispatcher.dispatchNowAsync(job)
+
+    @classmethod
+    async def dispatchToQueueAsync(cls, job: Any) -> Any:
+        return await cls.dispatcher.dispatchToQueueAsync(job)
 
     @classmethod
     def dispatchToQueue(cls, job: Any) -> Any:
@@ -1552,6 +1628,10 @@ class BusFacade:
     @classmethod
     def findBatch(cls, batchId: str) -> Any:
         return cls.dispatcher.findBatch(batchId)
+
+    @classmethod
+    async def findBatchAsync(cls, batchId: str) -> Any:
+        return await cls.dispatcher.findBatchAsync(batchId)
 
     @classmethod
     def fake(cls, only: list[Any] | None = None) -> BusFake:
@@ -1991,6 +2071,18 @@ class QueueFacade:
         return cls.manager.connection().size(queue)
 
     @classmethod
+    async def sizeAsync(cls, queue: str | None = None) -> int:
+        return await _connectionCall(cls.manager.connection(), "size", queue)
+
+    @classmethod
+    def clear(cls, queue: str | None = None) -> int:
+        return cls.manager.connection().clear(queue)
+
+    @classmethod
+    async def clearAsync(cls, queue: str | None = None) -> int:
+        return await _connectionCall(cls.manager.connection(), "clear", queue)
+
+    @classmethod
     def extend(cls, driver: str, creator: Callable[[dict[str, Any], str], QueueConnection]) -> None:
         cls.manager.extend(driver, creator)
 
@@ -2105,6 +2197,11 @@ def dispatchSync(job: Any) -> Any:
     return Bus.dispatchSync(job)
 
 
+async def dispatchSyncAsync(job: Any) -> Any:
+    """`await dispatchSyncAsync(ProcessPodcast(podcast))`: run it now, an async handle() is awaited."""
+    return await Bus.dispatchSyncAsync(job)
+
+
 def queueListener(listenerClass: type, event: Any, payload: Any) -> Any:
     """What the event dispatcher calls for a ShouldQueue listener: push a CallQueuedListener job."""
     job = CallQueuedListener(_classPath(listenerClass), "handle", event, payload)
@@ -2168,5 +2265,5 @@ def bootQueue(app: Any) -> QueueManager:
 __all__ = ["Bus", "BusDispatcher", "BusFake", "CallQueuedClosure", "CallQueuedListener", "DatabaseFailedJobProvider", "DatabaseQueue",
            "FailedJobProvider", "InteractsWithQueue", "Job", "MaxAttemptsExceededException", "MemoryFailedJobProvider", "NullQueue",
            "PendingChain", "PendingDispatch", "Queue", "QueueConnection", "QueueFake", "QueueManager", "Queueable", "QueuedJob",
-           "QueueBusy", "RedisQueue", "SendQueuedMailable", "SyncQueue", "Worker", "WorkerOptions", "bootQueue", "createPayload", "defaultConfig",
-           "dispatch", "dispatchAsync", "dispatchSync", "isDownForMaintenance", "queueListener", "serializeJob", "uniqueLockKey", "unserializeJob"]
+           "QueueBusy", "RedisQueue", "SendQueuedMailable", "SkippedDispatch", "SyncQueue", "Worker", "WorkerOptions", "bootQueue", "createPayload", "defaultConfig",
+           "dispatch", "dispatchAsync", "dispatchSync", "dispatchSyncAsync", "isDownForMaintenance", "queueListener", "serializeJob", "uniqueLockKey", "unserializeJob"]

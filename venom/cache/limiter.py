@@ -155,6 +155,71 @@ class RateLimiter:
     def availableAt(cls, key: Any) -> int:
         return int(time.time()) + cls.availableIn(key)
 
+    # Async: the same counting on the cache's async methods (Redis answers on its async client)
+
+    @classmethod
+    async def attemptAsync(cls, key: Any, maxAttempts: int, callback: Callable[[], Any], decaySeconds: int = 60) -> Any:
+        """`await RateLimiter.attemptAsync('send:' + user.id, 5, sendMessage)`: an async callback is awaited."""
+        from venom.support.asynchronous import awaitCall
+
+        if await cls.tooManyAttemptsAsync(key, maxAttempts):
+            return False
+        result = await awaitCall(callback)
+        await cls.hitAsync(key, decaySeconds)
+        return result if result is not None else True
+
+    @classmethod
+    async def tooManyAttemptsAsync(cls, key: Any, maxAttempts: int) -> bool:
+        if await cls.attemptsAsync(key) >= maxAttempts:
+            if await cls.cache().hasAsync(cls._key(key) + ":timer"):
+                return True
+            await cls.resetAttemptsAsync(key)
+        return False
+
+    @classmethod
+    async def hitAsync(cls, key: Any, decaySeconds: int = 60) -> int:
+        store = cls.cache()
+        hashed = cls._key(key)
+        await store.addAsync(hashed + ":timer", int(time.time()) + decaySeconds, decaySeconds)
+        added = await store.addAsync(hashed, 0, decaySeconds)
+        hits = await store.incrementAsync(hashed)
+        if not added and hits == 1:
+            await store.putAsync(hashed, 1, decaySeconds)
+        return hits
+
+    @classmethod
+    async def incrementAsync(cls, key: Any, decaySeconds: int = 60, amount: int = 1) -> int:
+        hits = await cls.hitAsync(key, decaySeconds)
+        if amount > 1:
+            hits = await cls.cache().incrementAsync(cls._key(key), amount - 1)
+        return hits
+
+    @classmethod
+    async def attemptsAsync(cls, key: Any) -> int:
+        return int(await cls.cache().getAsync(cls._key(key), 0) or 0)
+
+    @classmethod
+    async def resetAttemptsAsync(cls, key: Any) -> bool:
+        return await cls.cache().forgetAsync(cls._key(key))
+
+    @classmethod
+    async def remainingAsync(cls, key: Any, maxAttempts: int) -> int:
+        return max(0, maxAttempts - await cls.attemptsAsync(key))
+
+    @classmethod
+    async def retriesLeftAsync(cls, key: Any, maxAttempts: int) -> int:
+        return await cls.remainingAsync(key, maxAttempts)
+
+    @classmethod
+    async def clearAsync(cls, key: Any) -> None:
+        await cls.resetAttemptsAsync(key)
+        await cls.cache().forgetAsync(cls._key(key) + ":timer")
+
+    @classmethod
+    async def availableInAsync(cls, key: Any) -> int:
+        timer = await cls.cache().getAsync(cls._key(key) + ":timer")
+        return max(0, int(timer) - int(time.time())) if timer else 0
+
 
 class ThrottleRequestsException(HttpException):
     def __init__(this, message: str = "Too Many Attempts.", headers: dict[str, str] | None = None) -> None:

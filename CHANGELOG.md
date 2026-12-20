@@ -11,6 +11,23 @@ read and patched:
 
 ## [Unreleased]
 
+## [0.0.23] - 2026-12-20
+
+### Added
+
+The rest of the calls that wait on something now have an awaited version, so async code never has to fall back to a sync call.
+
+- **Queues:** `Job.dispatchIfAsync`, `Job.dispatchUnlessAsync` (the job is not built when the condition says no), `Job.dispatchSyncAsync`, the `dispatchSyncAsync()` helper, `Bus.dispatchSyncAsync`, `Bus.dispatchNowAsync`, `Bus.dispatchToQueueAsync`, `Bus.findBatchAsync`, `Bus.chain([...]).dispatchAsync()` and `Job.withChain([...]).dispatchAsync()`, `Bus.batch([...]).dispatchAsync()` and `dispatchIfAsync`, `batch.addAsync`, `freshAsync`, `cancelAsync` and `deleteAsync`, `Queue.sizeAsync`, `Queue.clear` and `Queue.clearAsync` (the Redis queue counts and clears on its async client).
+- **Events and broadcasting:** `dispatchIfAsync`, `dispatchUnlessAsync` and `broadcastAsync` on events, the `broadcastAsync()` helper (`await broadcastAsync(event).toOthers()`), `Broadcast.eventAsync`.
+- **Mail:** `queueAsync` and `laterAsync` on `Mail`, `Mail.to(...)` and mailables.
+- **Uploads and storage:** `storeAsync`, `storeAsAsync`, `storePubliclyAsync` and `storePubliclyAsAsync` on uploaded files, `Storage.readStreamAsync`.
+- **Validation:** `validateAsync`, `validateWithBagAsync`, `validatedAsync`, `passesAsync` and `failsAsync` on a validator you run yourself (`validator(...)`).
+- **Auth:** `Auth.attemptAsync`, `attemptWhenAsync`, `onceAsync`, `loginAsync`, `loginUsingIdAsync`, `onceUsingIdAsync`, `logoutAsync`, `logoutCurrentDeviceAsync`, `logoutOtherDevicesAsync`, `userAsync`, `checkAsync`, `guestAsync`, `idAsync` and `validateAsync`, on the facade and on every guard. `Gate.allowsAsync`, `deniesAsync`, `checkAsync`, `anyAsync`, `noneAsync`, `authorizeAsync`, `inspectAsync` and `rawAsync`, and `user.canAsync`, `canAnyAsync`, `cantAsync` and `cannotAsync`. `Hash.makeAsync`, `checkAsync` and `needsRehashAsync`. `Password.sendResetLinkAsync` and `resetAsync`. The two-factor calls: `enableTwoFactorAuthenticationAsync`, `confirmTwoFactorAuthenticationAsync`, `disableTwoFactorAuthenticationAsync`, `verifyTwoFactorCodeAsync`, `useRecoveryCodeAsync`, `generateNewRecoveryCodesAsync`, and `TwoFactor.requiredAsync`, `challengeAsync`, `challengedUserAsync` and `attemptAsync`.
+- **Rate limiting:** `RateLimiter.attemptAsync` (an async callback is awaited), `hitAsync`, `incrementAsync`, `tooManyAttemptsAsync`, `attemptsAsync`, `remainingAsync`, `retriesLeftAsync`, `resetAttemptsAsync`, `clearAsync` and `availableInAsync`, on the cache's async methods.
+- `dispatchAsync`, `dispatchSyncAsync` and `broadcastAsync` can be imported from `venom`.
+
+Auth, validation, batches and uploads run their sync call on a worker thread that sees the request's context; queues, mail, broadcasting and rate limiting use the async drivers where there is one.
+
 ## [0.0.22] - 2026-12-20
 
 ### Added

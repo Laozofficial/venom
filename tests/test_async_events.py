@@ -100,3 +100,43 @@ def test_event_fake_records_async_dispatches():
     Event.assertDispatched(OrderShipped, lambda event: event.order == 9)
     Event.assertDispatched("user.login", lambda name: name == "ada")
     Event.assertDispatchedTimes(OrderShipped, 1)
+
+
+def test_dispatch_if_and_unless_async_run_the_listeners_only_when_the_condition_says_so():
+    heard = []
+
+    async def listener(event):
+        heard.append(event.order)
+
+    Event.listen(OrderShipped, listener)
+
+    async def scenario():
+        return [await OrderShipped.dispatchIfAsync(True, "yes"), await OrderShipped.dispatchIfAsync(False, "no"),
+                await OrderShipped.dispatchUnlessAsync(True, "no"), await OrderShipped.dispatchUnlessAsync(False, "also yes")]
+
+    results = asyncio.run(scenario())
+    assert heard == ["yes", "also yes"]
+    assert results[1] is None and results[2] is None
+
+
+def test_broadcast_async_sends_when_awaited():
+    from venom.broadcasting import Broadcast, PrivateChannel, broadcastAsync
+
+    class Shipped(Dispatchable):
+        def __init__(this, order):
+            this.order = order
+
+        def broadcastOn(this):
+            return [PrivateChannel("orders." + str(this.order))]
+
+    fake = Broadcast.fake()
+    try:
+        async def scenario():
+            await Shipped.broadcastAsync(7)
+            await broadcastAsync(Shipped(8)).toOthers()
+
+        asyncio.run(scenario())
+        fake.assertBroadcastedOn("private-orders.7", Shipped)
+        fake.assertBroadcastedOn("private-orders.8", Shipped)
+    finally:
+        Broadcast.restore()

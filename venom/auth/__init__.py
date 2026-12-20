@@ -211,4 +211,48 @@ class Auth(BaseAuth):
         Route.delete("/user/two-factor", f"{settings}@destroy").name("two-factor.disable").middleware("auth", "password.confirm")
 
 
+# Async: the auth calls that reach the database, the session or a password hash have awaited versions,
+# `await Auth.attemptAsync(credentials)`, `await Gate.authorizeAsync('update', post)`,
+# `await Hash.makeAsync(password)`. Each runs its sync call on a worker thread, which sees this request's
+# context, so the event loop never waits for a query, a policy or a slow hash.
+
+def _onWorkerThread(name: str) -> Any:
+    async def method(this: Any, *args: Any, **kwargs: Any) -> Any:
+        from venom.support.asynchronous import runSync
+
+        return await runSync(getattr(this, name), *args, **kwargs)
+
+    method.__name__ = method.__qualname__ = name + "Async"
+    method.__doc__ = f"{name}() for async code, on a worker thread."
+    return method
+
+
+def _teachAsync() -> None:
+    from venom_auth.access import Gate as GateClass
+    from venom_auth.authenticatable import Authorizable
+    from venom_auth.guards import Guard, StatefulGuard
+    from venom_auth.hashing import Hasher, HashManager
+    from venom_auth.passwords import PasswordBroker
+
+    signIn = ["attempt", "attemptWhen", "once", "login", "loginUsingId", "onceUsingId", "logout",
+              "logoutCurrentDevice", "logoutOtherDevices"]
+    taught = {
+        GateClass: ["allows", "denies", "check", "any", "none", "authorize", "inspect", "raw"],
+        Authorizable: ["can", "canAny", "cant", "cannot"],
+        Guard: ["user", "check", "guest", "id", "authenticate", "validate"],
+        StatefulGuard: signIn,
+        RequestAuth: ["user", "check", "guest", "id", "validate"] + signIn,
+        Hasher: ["make", "check", "needsRehash"],
+        HashManager: ["make", "check", "needsRehash"],
+        PasswordBroker: ["sendResetLink", "reset"],
+    }
+    for owner, names in taught.items():
+        for name in names:
+            if hasattr(owner, name) and not hasattr(owner, name + "Async"):
+                setattr(owner, name + "Async", _onWorkerThread(name))
+
+
+_teachAsync()
+
+
 __all__ = ["Auth", "bootAuth", "currentAuth", "defaultConfig", "guessPolicy", "importModel"]

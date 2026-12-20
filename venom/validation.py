@@ -162,6 +162,25 @@ def validator(data: dict[str, Any] | None = None, rules: dict[str, Any] | None =
     return Validator(data or {}, rules or {}, messages, attributes)
 
 
+# Async: a Validator you run yourself has awaited versions of the calls that run the rules. Rules such
+# as exists and unique query the database, so they run on a worker thread and the event loop stays free.
+
+def _runsOnWorkerThread(name: str) -> Callable[..., Any]:
+    async def method(this: Validator, *args: Any, **kwargs: Any) -> Any:
+        from venom.support.asynchronous import runSync
+
+        return await runSync(getattr(this, name), *args, **kwargs)
+
+    method.__name__ = method.__qualname__ = name + "Async"
+    method.__doc__ = f"`await validator.{name}Async()`: {name}() on a worker thread."
+    return method
+
+
+for _name in ("validate", "validateWithBag", "validated", "passes", "fails"):
+    if hasattr(Validator, _name):
+        setattr(Validator, _name + "Async", _runsOnWorkerThread(_name))
+
+
 _translatedRules: set[str] = set()
 
 

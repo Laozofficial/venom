@@ -34,7 +34,7 @@ from venom.auth import Auth
 from venom.cache import Cache, cache
 from venom.encryption import Crypt, DecryptException, EncryptException, Encrypter, decrypt, encrypt
 from venom.cache.limiter import Limit, RateLimiter
-from venom.queue import Bus, Job, Queue, dispatch, dispatchSync
+from venom.queue import Bus, Job, Queue, dispatch, dispatchAsync, dispatchSync, dispatchSyncAsync
 from venom.storage import Storage
 from venom.notifications import AnonymousNotifiable, MailMessage, Notifiable, Notification
 from venom.contracts import ShouldBeUnique, ShouldBroadcast, ShouldBroadcastNow, ShouldQueue
@@ -47,6 +47,7 @@ from venom.broadcasting import (
     PresenceChannel,
     PrivateChannel,
     broadcast,
+    broadcastAsync,
 )
 from venom.events import Dispatchable, Event, event
 from venom.console import Command
@@ -193,16 +194,16 @@ def __getattr__(name: str):
     raise AttributeError(f"module 'venom' has no attribute {name!r}")
 
 
-__version__ = "0.0.22"
+__version__ = "0.0.23"
 
 __all__ = [
     "FormRequest", "ImplicitRule", "MessageBag", "Password", "Rule", "UploadedFile", "ValidationException",
     "ValidationRule", "Validator", "validator",
     "Address", "Attachment", "Content", "Envelope", "Headers", "Log", "Mail", "Mailable",
     "Dispatchable", "Event", "ShouldBeUnique", "ShouldBroadcast", "ShouldBroadcastNow", "ShouldQueue", "event",
-    "Broadcast", "BroadcastException", "BroadcastsEvents", "Channel", "InteractsWithSockets", "PresenceChannel", "PrivateChannel", "broadcast",
+    "Broadcast", "BroadcastException", "BroadcastsEvents", "Channel", "InteractsWithSockets", "PresenceChannel", "PrivateChannel", "broadcast", "broadcastAsync",
     "Cache", "Limit", "RateLimiter", "cache",
-    "Bus", "Job", "Queue", "dispatch", "dispatchSync",
+    "Bus", "Job", "Queue", "dispatch", "dispatchAsync", "dispatchSync", "dispatchSyncAsync",
     "Storage",
     "AnonymousNotifiable", "MailMessage", "Notifiable", "Notification",
     "Application",

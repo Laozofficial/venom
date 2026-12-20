@@ -313,7 +313,7 @@ class Disk:
 # ones that read or write file contents, to use aiofiles.
 
 _DISK_IO_METHODS = ["exists", "missing", "fileExists", "fileMissing", "directoryExists", "directoryMissing", "get", "getString",
-                    "json", "size", "lastModified", "mimeType", "checksum", "put", "write", "writeStream", "putFile", "putFileAs",
+                    "json", "readStream", "size", "lastModified", "mimeType", "checksum", "put", "write", "writeStream", "putFile", "putFileAs",
                     "prepend", "append", "delete", "deleteOne", "copy", "move", "getVisibility", "setVisibility", "files",
                     "allFiles", "directories", "allDirectories", "makeDirectory", "deleteDirectory", "temporaryUrl"]
 
@@ -1070,6 +1070,35 @@ def _storePubliclyAsOn(file: Any, path: str, name: str | None = None, options: A
     return _storeAsOn(file, path, name, settings)
 
 
+async def _storeOnAsync(file: Any, path: str, options: Any = None) -> str | bool:
+    """`path = await request.file('avatar').storeAsync('avatars', 'public')`: written without blocking the event loop."""
+    settings = _uploadOptions(options)
+    disk = settings.pop("disk", None)
+    return await Storage.disk(disk).putFileAsync(path, file, settings)
+
+
+async def _storeAsOnAsync(file: Any, path: str, name: str | None = None, options: Any = None) -> str | bool:
+    if name is not None and not isinstance(name, str):
+        options, name = name, None
+    settings = _uploadOptions(options)
+    disk = settings.pop("disk", None)
+    return await Storage.disk(disk).putFileAsAsync(path, file, name or _hashName(file), settings)
+
+
+async def _storePubliclyOnAsync(file: Any, path: str, options: Any = None) -> str | bool:
+    settings = _uploadOptions(options)
+    settings["visibility"] = "public"
+    return await _storeOnAsync(file, path, settings)
+
+
+async def _storePubliclyAsOnAsync(file: Any, path: str, name: str | None = None, options: Any = None) -> str | bool:
+    if name is not None and not isinstance(name, str):
+        options, name = name, None
+    settings = _uploadOptions(options)
+    settings["visibility"] = "public"
+    return await _storeAsOnAsync(file, path, name, settings)
+
+
 def _teachUploadedFile() -> None:
     try:
         from venom_validator import UploadedFile
@@ -1079,6 +1108,10 @@ def _teachUploadedFile() -> None:
     UploadedFile.storeAs = _storeAsOn  # type: ignore[method-assign]
     UploadedFile.storePublicly = _storePubliclyOn  # type: ignore[attr-defined]
     UploadedFile.storePubliclyAs = _storePubliclyAsOn  # type: ignore[attr-defined]
+    UploadedFile.storeAsync = _storeOnAsync  # type: ignore[attr-defined]
+    UploadedFile.storeAsAsync = _storeAsOnAsync  # type: ignore[attr-defined]
+    UploadedFile.storePubliclyAsync = _storePubliclyOnAsync  # type: ignore[attr-defined]
+    UploadedFile.storePubliclyAsAsync = _storePubliclyAsOnAsync  # type: ignore[attr-defined]
 
 
 def defaultConfig() -> dict[str, Any]:

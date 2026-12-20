@@ -135,3 +135,33 @@ def test_a_local_disk_that_throws_still_throws_in_async_code(tmp_path, monkeypat
     disk = LocalDisk({"root": str(tmp_path), "throw": True})
     with pytest.raises(FileNotFoundException):
         asyncio.run(disk.getAsync("missing.txt"))
+
+
+def test_uploaded_files_store_from_async_code(storage, monkeypatch):
+    installFakeAiofiles(monkeypatch)
+    from venom_validator import UploadedFile
+
+    Storage.fake("public")
+    upload = UploadedFile("avatar.png", b"PNG-BYTES", "image/png")
+
+    async def scenario():
+        hashed = await upload.storeAsync("avatars", "public")
+        named = await upload.storeAsAsync("avatars", "ada.png", "public")
+        public = await upload.storePubliclyAsAsync("shared", "ada.png", {"disk": "public"})
+        return hashed, named, public
+
+    hashed, named, public = asyncio.run(scenario())
+    disk = Storage.disk("public")
+    assert hashed.startswith("avatars/") and hashed.endswith(".png")
+    assert named == "avatars/ada.png" and public == "shared/ada.png"
+    disk.assertExists([hashed, named, public], b"PNG-BYTES")
+
+
+def test_read_stream_async_reads_on_a_worker_thread(storage):
+    Storage.disk().put("notes/a.txt", "streamed")
+
+    async def scenario():
+        stream = await Storage.readStreamAsync("notes/a.txt")
+        return stream.read()
+
+    assert asyncio.run(scenario()) == b"streamed"

@@ -40,11 +40,12 @@ from typing import Any, Callable
 
 from venom.contracts import ShouldBroadcast, ShouldBroadcastNow
 from venom.queue import Job
+from venom.support.asynchronous import runSync
 
 __all__ = [
     "Broadcast", "BroadcastException", "BroadcastFake", "BroadcastManager", "BroadcastableModelEventOccurred",
     "BroadcastsEvents", "Channel", "InteractsWithSockets", "PendingBroadcast", "PresenceChannel", "PrivateChannel",
-    "ShouldBroadcast", "ShouldBroadcastNow", "broadcast", "modelChannel", "modelChannelRoute", "pusherAuthSignature",
+    "ShouldBroadcast", "ShouldBroadcastNow", "broadcast", "broadcastAsync", "modelChannel", "modelChannelRoute", "pusherAuthSignature",
     "socketSignature",
 ]
 
@@ -445,6 +446,21 @@ class BroadcastManager:
         queue = getattr(event, "broadcastQueue", None) or getattr(event, "queue", None)
         Queue.connection(connection).push(job, None, queue)
 
+    async def eventAsync(this, event: Any, socketId: str | None = None, connection: str | None = None) -> None:
+        """event() from async code: the request to the broadcasting service runs on a worker thread."""
+        await runSync(this.event, event, socketId, connection)
+
+    async def queueAsync(this, event: Any, socketId: str | None = None) -> None:
+        if this._fake is not None or isinstance(event, ShouldBroadcastNow) or _broadcastsNow(event):
+            await this.eventAsync(event, socketId)
+            return
+        from venom.queue import Queue
+
+        job = BroadcastEvent(event, socketId)
+        connection = getattr(event, "connection", None)
+        queue = getattr(event, "broadcastQueue", None) or getattr(event, "queue", None)
+        await Queue.connection(connection).pushAsync(job, None, queue)
+
     def fake(this) -> "BroadcastFake":
         this._fake = BroadcastFake()
         return this._fake
@@ -515,6 +531,9 @@ class _BroadcastFacade:
 
     def event(this, event: Any, socketId: str | None = None, connection: str | None = None) -> None:
         manager.event(event, socketId, connection)
+
+    async def eventAsync(this, event: Any, socketId: str | None = None, connection: str | None = None) -> None:
+        await manager.eventAsync(event, socketId, connection)
 
     def fake(this) -> BroadcastFake:
         return manager.fake()
@@ -596,6 +615,19 @@ class PendingBroadcast:
             this.event.broadcastConnection = this.connectionName
         manager.queue(this.event, this.socket)
 
+    async def sendAsync(this) -> None:
+        """Send it from async code: the queue push or the request to the service never blocks the event loop."""
+        if this.sent or this.waitingForCommit:
+            return
+        this.sent = True
+        if this.connectionName:
+            this.event.broadcastConnection = this.connectionName
+        await manager.queueAsync(this.event, this.socket)
+
+    def __await__(this):
+        """`await broadcastAsync(OrderShipped(order)).toOthers()`: awaiting sends it."""
+        return this.sendAsync().__await__()
+
     def __del__(this) -> None:
         try:
             this.send()
@@ -610,6 +642,11 @@ class PendingBroadcast:
 
 def broadcast(event: Any) -> PendingBroadcast:
     """broadcast(OrderShipped(order)).toOthers(): send to everyone but the current browser."""
+    return PendingBroadcast(event)
+
+
+def broadcastAsync(event: Any) -> PendingBroadcast:
+    """For async code: `await broadcastAsync(OrderShipped(order)).toOthers()`, options chained before the await."""
     return PendingBroadcast(event)
 
 

@@ -268,6 +268,19 @@ class Mailable:
         target = mailer or Mail.mailer(this.mailerName())
         return target.later(delay, this)
 
+    async def queueAsync(this, mailer: Any = None) -> SentMessage | None:
+        """`await OrderShipped(order).queueAsync()`: onto the queue without blocking the event loop."""
+        from venom.mail import Mail
+
+        target = mailer or Mail.mailer(this.mailerName())
+        return await target.queueAsync(this)
+
+    async def laterAsync(this, delay: Any, mailer: Any = None) -> SentMessage | None:
+        from venom.mail import Mail
+
+        target = mailer or Mail.mailer(this.mailerName())
+        return await target.laterAsync(delay, this)
+
     def render(this) -> str:
         from venom.mail import Mail
 

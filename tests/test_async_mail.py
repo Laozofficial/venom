@@ -120,3 +120,30 @@ def test_smtp_without_aiosmtplib_runs_the_sync_send_on_a_thread(monkeypatch, mai
     transport = SmtpTransport({"host": "mail.test"})
     monkeypatch.setattr(transport, "send", lambda message: calls.append(threading.get_ident()) or "sent")
     assert asyncio.run(transport.sendAsync(object())) == "sent" and calls[0] != threading.get_ident()
+
+
+def test_queue_and_later_async_put_the_mailable_on_the_queue(mail):
+    Mail.fake()
+
+    async def scenario():
+        await Mail.to("ada@example.com").queueAsync(Welcome("Ada"))
+        await Mail.queueAsync(Welcome("Bob").to("bob@example.com"))
+        await Mail.to("cy@example.com").laterAsync(60, Welcome("Cy"))
+        await Welcome("Di").to("di@example.com").queueAsync()
+
+    asyncio.run(scenario())
+    Mail.assertQueued(Welcome, 4)
+    Mail.assertQueued(Welcome, lambda queued: queued.hasTo("ada@example.com"))
+    Mail.assertNothingSent()
+
+
+def test_queue_async_pushes_a_send_queued_mailable_job(mail):
+    from venom.queue import Bus, SendQueuedMailable
+
+    saved = Bus.dispatcher._fake
+    Bus.fake()
+    try:
+        asyncio.run(Mail.to("ada@example.com").queueAsync(Welcome("Ada")))
+        Bus.assertDispatched(SendQueuedMailable)
+    finally:
+        Bus.dispatcher._fake = saved

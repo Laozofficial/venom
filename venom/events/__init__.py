@@ -59,11 +59,26 @@ class Dispatchable:
         return None if condition else Event.dispatch(cls(*args, **kwargs))
 
     @classmethod
+    async def dispatchIfAsync(cls, condition: Any, *args: Any, **kwargs: Any) -> list[Any] | None:
+        return await Event.dispatchAsync(cls(*args, **kwargs)) if condition else None
+
+    @classmethod
+    async def dispatchUnlessAsync(cls, condition: Any, *args: Any, **kwargs: Any) -> list[Any] | None:
+        return None if condition else await Event.dispatchAsync(cls(*args, **kwargs))
+
+    @classmethod
     def broadcast(cls, *args: Any, **kwargs: Any) -> Any:
         """OrderShipped.broadcast(order).toOthers(): broadcast only, without running the listeners."""
         from venom.broadcasting import broadcast
 
         return broadcast(cls(*args, **kwargs))
+
+    @classmethod
+    def broadcastAsync(cls, *args: Any, **kwargs: Any) -> Any:
+        """`await OrderShipped.broadcastAsync(order).toOthers()`: awaiting sends it."""
+        from venom.broadcasting import broadcastAsync
+
+        return broadcastAsync(cls(*args, **kwargs))
 
 
 class Dispatcher:

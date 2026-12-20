@@ -148,6 +148,27 @@ class Mailer:
         Bus.dispatch(job)
         return None
 
+    async def queueAsync(this, view: Any, queue: str | None = None) -> SentMessage | None:
+        """queue() for async code: the job is pushed without blocking the event loop. A plain view is sent now."""
+        if not isinstance(view, Mailable):
+            return await this.sendAsync(view)
+        from venom.queue import Bus
+
+        view.mailer(this.name)
+        await Bus.dispatchAsync(_queuedMailableJob(view, queue))
+        return None
+
+    async def laterAsync(this, delay: Any, view: Any, queue: str | None = None) -> SentMessage | None:
+        if not isinstance(view, Mailable):
+            return await this.sendAsync(view)
+        from venom.queue import Bus
+
+        view.mailer(this.name)
+        job = _queuedMailableJob(view, queue)
+        job.delay(delay)
+        await Bus.dispatchAsync(job)
+        return None
+
     def raw(this, text: str, callback: Callable[[Message], Any]) -> SentMessage | None:
         return this._sendViews({"raw": text}, {}, callback)
 
@@ -395,7 +416,7 @@ class PendingMail:
         from venom.contracts import ShouldQueue
 
         if isinstance(mailable, ShouldQueue):
-            return await runSync(this.queue, mailable)
+            return await this.queueAsync(mailable)
         return await this.mailer.sendAsync(this.fill(mailable))
 
     async def sendNowAsync(this, mailable: Mailable) -> SentMessage | None:
@@ -406,6 +427,12 @@ class PendingMail:
 
     def later(this, delay: Any, mailable: Mailable) -> SentMessage | None:
         return this.mailer.later(delay, this.fill(mailable))
+
+    async def queueAsync(this, mailable: Mailable) -> SentMessage | None:
+        return await this.mailer.queueAsync(this.fill(mailable))
+
+    async def laterAsync(this, delay: Any, mailable: Mailable) -> SentMessage | None:
+        return await this.mailer.laterAsync(delay, this.fill(mailable))
 
 
 class MailManager:
@@ -664,6 +691,14 @@ class FakeMailer(Mailer):
     def later(this, delay: Any, view: Any, queue: str | None = None) -> SentMessage | None:
         return this.queue(view, queue)
 
+    async def queueAsync(this, view: Any, queue: str | None = None) -> SentMessage | None:
+        if isinstance(view, Mailable):
+            return this.queue(view, queue)
+        return await this.sendAsync(view)
+
+    async def laterAsync(this, delay: Any, view: Any, queue: str | None = None) -> SentMessage | None:
+        return await this.queueAsync(view, queue)
+
 
 def _matchesMailable(item: Mailable, wanted: Any) -> bool:
     if isinstance(wanted, type):
@@ -745,6 +780,16 @@ class MailFacade:
     @classmethod
     def later(cls, delay: Any, view: Any, queue: str | None = None) -> SentMessage | None:
         return cls.manager.mailer().later(delay, view, queue)
+
+    @classmethod
+    async def queueAsync(cls, view: Any, queue: str | None = None) -> SentMessage | None:
+        if isinstance(view, Mailable) and view.mailerName():
+            return await cls.manager.mailer(view.mailerName()).queueAsync(view, queue)
+        return await cls.manager.mailer().queueAsync(view, queue)
+
+    @classmethod
+    async def laterAsync(cls, delay: Any, view: Any, queue: str | None = None) -> SentMessage | None:
+        return await cls.manager.mailer().laterAsync(delay, view, queue)
 
     @classmethod
     def raw(cls, text: str, callback: Callable[[Message], Any]) -> SentMessage | None:
