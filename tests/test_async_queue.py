@@ -1,4 +1,4 @@
-"""Async queues: dispatchAsync and pushAsync never block the loop, and a job whose handle() is async def runs."""
+"""Async queues: awaited dispatch and push never block the loop, and a job whose handle() is async def runs."""
 
 import asyncio
 import json
@@ -8,8 +8,9 @@ import threading
 import pytest
 
 from tests.async_fakes import installFakeRedis
-from venom.queue import Bus, Job, Queue, QueueConnection, QueuedJob, RedisQueue, dispatchAsync
+from venom.queue import Bus, Job, Queue, QueueConnection, QueuedJob, RedisQueue, dispatch
 from venom.support.redis import RedisClient
+from venom.support.asynchronous import runAsync
 
 RAN: list = []
 
@@ -66,9 +67,9 @@ def test_an_async_handle_runs_when_dispatched_from_sync_code():
 
 def test_dispatch_async_on_the_sync_connection_runs_the_job_on_a_worker_thread():
     async def scenario():
-        await AsyncReport.dispatchAsync("awaited")
-        await PlainReport.dispatch("chained").onQueue("high").dispatchAsync()
-        await dispatchAsync(AsyncReport("helper"))
+        await AsyncReport.dispatch("awaited")
+        await PlainReport.dispatch("chained").onQueue("high").dispatch()
+        await dispatch(AsyncReport("helper"))
 
     asyncio.run(scenario())
     assert RAN[0] == ("async", "awaited") and RAN[2] == ("async", "helper")
@@ -79,8 +80,8 @@ def test_bus_fake_and_queue_fake_record_async_dispatches():
     Bus.fake()
 
     async def busScenario():
-        await AsyncReport.dispatchAsync("faked").onQueue("reports")
-        await Bus.dispatchAsync(PlainReport("also faked"))
+        await AsyncReport.dispatch("faked").onQueue("reports")
+        await Bus.dispatch(PlainReport("also faked"))
 
     asyncio.run(busScenario())
     Bus.assertDispatched(AsyncReport, lambda job: job.name == "faked" and job.queue == "reports")
@@ -91,9 +92,9 @@ def test_bus_fake_and_queue_fake_record_async_dispatches():
     Queue.fake()
 
     async def queueScenario():
-        await AsyncReport.dispatchAsync("queued").onQueue("reports")
-        await Queue.pushAsync(PlainReport("pushed"), None, "other")
-        await Queue.laterAsync(60, PlainReport("later"))
+        await AsyncReport.dispatch("queued").onQueue("reports")
+        await Queue.push(PlainReport("pushed"), None, "other")
+        await Queue.later(60, PlainReport("later"))
 
     asyncio.run(queueScenario())
     Queue.assertPushed(AsyncReport)
@@ -106,8 +107,8 @@ def test_the_redis_queue_pushes_through_redis_asyncio_and_the_worker_runs_async_
     connection = RedisQueue({"queue": "default"}, "redis", client=RedisClient("127.0.0.1", 6399))
 
     async def scenario():
-        first = await connection.pushAsync(AsyncReport("from redis"))
-        later = await connection.laterAsync(30, PlainReport("delayed"), None, "slow")
+        first = await connection.push(AsyncReport("from redis"))
+        later = await connection.later(30, PlainReport("delayed"), None, "slow")
         return first, later
 
     first, later = asyncio.run(scenario())
@@ -127,7 +128,7 @@ def test_a_connection_without_an_async_client_pushes_on_a_worker_thread():
             return "id-1"
 
     connection = Recording({"queue": "default"}, "recording")
-    assert asyncio.run(connection.pushAsync(PlainReport("x"))) == "id-1"
+    assert runAsync(lambda: connection.push(PlainReport("x"))) == "id-1"
     assert pushes[0][:2] == ("default", "tests.test_async_queue.PlainReport") and pushes[0][2] != threading.get_ident()
 
 
@@ -154,3 +155,101 @@ def queuedJobFor(job):
     queued = QueuedJob(Queue.manager.connection(), "default", json.dumps({"uuid": "u", "data": {"command": ""}}), None, 1)
     queued.instance = job
     return queued
+
+
+def test_dispatch_if_and_unless_async_send_only_when_the_condition_says_so():
+    async def scenario():
+        await AsyncReport.dispatchIf(True, "if yes")
+        await AsyncReport.dispatchIf(False, "if no").onQueue("reports")
+        await PlainReport.dispatchUnless(True, "unless yes")
+        await PlainReport.dispatchUnless(False, "unless no")
+
+    asyncio.run(scenario())
+    assert [entry[:2] for entry in RAN] == [("async", "if yes"), ("plain", "unless no")]
+
+
+def test_a_skipped_dispatch_never_builds_the_job():
+    built = []
+
+    class Counted(Job):
+        def __init__(this):
+            built.append(this)
+
+        def handle(this):
+            pass
+
+    async def scenario():
+        await Counted.dispatchIf(False).onQueue("x").delay(5)
+
+    asyncio.run(scenario())
+    assert built == []
+
+
+def test_dispatch_sync_async_runs_the_job_now_and_the_fake_records_it():
+    from venom.queue import dispatchSync
+
+    async def scenario():
+        await AsyncReport.dispatchSync("now")
+        await dispatchSync(PlainReport("helper"))
+        await Bus.dispatchNow(AsyncReport("bus now"))
+
+    asyncio.run(scenario())
+    assert [entry[:2] for entry in RAN] == [("async", "now"), ("plain", "helper"), ("async", "bus now")]
+
+    Bus.fake()
+    runAsync(lambda: Bus.dispatchSync(PlainReport("faked")))
+    Bus.assertDispatchedSync(PlainReport)
+    assert len(RAN) == 3
+
+
+def test_a_chain_dispatched_from_async_code_runs_every_job_in_order():
+    async def scenario():
+        await Bus.chain([AsyncReport("first"), PlainReport("second"), AsyncReport("third")]).dispatch()
+        await AsyncReport.withChain([PlainReport("chained")]).dispatch("lead")
+
+    asyncio.run(scenario())
+    assert [entry[:2] for entry in RAN] == [("async", "first"), ("plain", "second"), ("async", "third"),
+                                            ("async", "lead"), ("plain", "chained")]
+
+
+def test_a_batch_dispatched_from_async_code_runs_and_can_be_found_again():
+    finished = []
+
+    async def scenario():
+        batch = await Bus.batch([PlainReport("one"), AsyncReport("two")]).then(lambda done: finished.append(done.id)).dispatch()
+        found = await Bus.findBatch(batch.id)
+        fresh = await batch.fresh()
+        skipped = await Bus.batch([PlainReport("never")]).dispatchIf(False)
+        return batch, found, fresh, skipped
+
+    batch, found, fresh, skipped = asyncio.run(scenario())
+    assert sorted(entry[1] for entry in RAN) == ["one", "two"]
+    assert found.id == batch.id and fresh.finished() and fresh.totalJobs == 2
+    assert finished == [batch.id] and skipped is None
+
+
+def test_queue_size_and_clear_async_ask_the_connection():
+    Queue.fake()
+
+    async def scenario():
+        await Queue.push(PlainReport("waiting"))
+        await Queue.push(PlainReport("waiting too"))
+        before = await Queue.size()
+        cleared = await Queue.clear()
+        return before, cleared, await Queue.size()
+
+    assert asyncio.run(scenario()) == (2, 2, 0)
+
+
+def test_the_redis_queue_counts_and_clears_on_its_async_client(monkeypatch):
+    installFakeRedis(monkeypatch)
+    connection = RedisQueue({"queue": "default"}, "redis", client=RedisClient("127.0.0.1", 6399))
+
+    async def scenario():
+        await connection.push(PlainReport("a"))
+        await connection.later(60, PlainReport("b"))
+        size = await connection.size()
+        cleared = await connection.clear()
+        return size, cleared, await connection.size()
+
+    assert asyncio.run(scenario()) == (2, 2, 0)

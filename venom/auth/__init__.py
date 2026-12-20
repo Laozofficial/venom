@@ -23,6 +23,7 @@ from venom_auth.socialite import socialite
 
 from venom.foundation.context import context
 from venom.support.config import config
+from venom.support.awaitable import teachOnWorkerThread
 
 if TYPE_CHECKING:
     from venom.auth.user_type import CurrentUser, TypedAuthScope
@@ -209,6 +210,37 @@ class Auth(BaseAuth):
         Route.post("/user/two-factor/confirm", f"{settings}@confirm").name("two-factor.confirm").middleware("auth")
         Route.post("/user/two-factor/recovery-codes", f"{settings}@regenerate").name("two-factor.recovery-codes").middleware("auth", "password.confirm")
         Route.delete("/user/two-factor", f"{settings}@destroy").name("two-factor.disable").middleware("auth", "password.confirm")
+
+
+# Async: in async code the auth calls that reach the database, the session or a password hash are
+# awaited: `await Auth.attempt(credentials)`, `await Gate.authorize('update', post)`,
+# `await Hash.make(password)`. Each runs its sync call on a worker thread, which sees this request's
+# context, so the event loop never waits for a query, a policy or a slow hash.
+
+def _teachAsync() -> None:
+    from venom_auth.access import Gate as GateClass
+    from venom_auth.authenticatable import Authorizable
+    from venom_auth.guards import Guard, StatefulGuard
+    from venom_auth.hashing import Hasher, HashManager
+    from venom_auth.passwords import PasswordBroker
+
+    signIn = ["attempt", "attemptWhen", "once", "login", "loginUsingId", "onceUsingId", "logout",
+              "logoutCurrentDevice", "logoutOtherDevices"]
+    taught = {
+        GateClass: ["allows", "denies", "check", "any", "none", "authorize", "inspect", "raw"],
+        Authorizable: ["can", "canAny", "cant", "cannot"],
+        Guard: ["user", "check", "guest", "id", "authenticate", "validate"],
+        StatefulGuard: signIn,
+        RequestAuth: ["user", "check", "guest", "id", "validate"] + signIn,
+        Hasher: ["make", "check", "needsRehash"],
+        HashManager: ["make", "check", "needsRehash"],
+        PasswordBroker: ["sendResetLink", "reset"],
+    }
+    for owner, names in taught.items():
+        teachOnWorkerThread(owner, names)
+
+
+_teachAsync()
 
 
 __all__ = ["Auth", "bootAuth", "currentAuth", "defaultConfig", "guessPolicy", "importModel"]

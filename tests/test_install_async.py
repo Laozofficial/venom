@@ -70,11 +70,11 @@ def test_install_async_end_to_end_in_an_app(project, installer):
     pyproject = (project / "pyproject.toml").read_bytes().decode("utf-8")
     assert pyproject == PYPROJECT.replace(
         "    \"venom-framework>=0.0.20\",  # the framework\n    \"httpx>=0.27\",\n",
-        "    \"venom-framework[async]>=0.0.21\",  # the framework\n    \"httpx>=0.27\",\n    \"venom-orm[async-sqlite]>=0.0.11\",\n",
+        "    \"venom-framework[async]>=0.0.23\",  # the framework\n    \"httpx>=0.27\",\n    \"venom-orm[async-sqlite]>=0.0.12\",\n",
     ).replace("\n", "\r\n")
     assert (project / "requirements.txt").read_text(encoding="utf-8") == (
-        "venom-framework[async]>=0.0.21\nvenom-orm[pgsql,async-sqlite]>=0.0.11  # db\n")
-    assert installs == [["venom-framework[async]>=0.0.21", "venom-orm[async-sqlite]>=0.0.11"]]
+        "venom-framework[async]>=0.0.23\nvenom-orm[pgsql,async-sqlite]>=0.0.12  # db\n")
+    assert installs == [["venom-framework[async]>=0.0.23", "venom-orm[async-sqlite]>=0.0.12"]]
 
     settings = (project / "config/async.py").read_text(encoding="utf-8")
     assert "'enabled': True" in settings and "'threads': 40" in settings and "'warnBlockingMs'" in settings
@@ -110,13 +110,13 @@ def test_the_driver_picks_the_orm_extra(project, installer, monkeypatch):
     (project / ".env").write_text("DB_CONNECTION=reporting\n", encoding="utf-8")
     assert defaultDatabaseDriver(project) == "pgsql"
     assert console.run(["install:async"]) == 0
-    assert installs[-1] == ["venom-framework[async]>=0.0.21", "venom-orm[async-pgsql]>=0.0.11"]
+    assert installs[-1] == ["venom-framework[async]>=0.0.23", "venom-orm[async-pgsql]>=0.0.12"]
     assert "DB_CONNECTION" not in __import__("os").environ
 
     monkeypatch.setenv("DB_CONNECTION", "legacy")
     assert defaultDatabaseDriver(project) == "sqlsrv"
     assert console.run(["install:async"]) == 0
-    assert installs[-1] == ["venom-framework[async]>=0.0.21"]
+    assert installs[-1] == ["venom-framework[async]>=0.0.23"]
     assert "SQL Server has no async driver" in stream.getvalue()
 
     monkeypatch.setenv("DB_CONNECTION", "mysql")
@@ -144,15 +144,15 @@ def test_dependency_lists_are_edited_in_place():
 
 def test_an_older_minimum_is_raised_to_the_first_async_release():
     # An app made before async pins an older venom-orm: pip would keep it, and it has no async extras
-    assert withExtras("venom-orm>=0.0.7,<0.1", "venom-orm[async-sqlite]>=0.0.11") == "venom-orm[async-sqlite]>=0.0.11,<0.1"
-    assert withExtras("Venom_Framework==0.0.20", "venom-framework[async]>=0.0.21") == "Venom_Framework[async]>=0.0.21"
-    assert withExtras("venom-orm", "venom-orm[async-sqlite]>=0.0.11") == "venom-orm[async-sqlite]>=0.0.11"
-    assert withExtras('venom-orm>=0.0.7 ; python_version>="3.11"', "venom-orm[async-sqlite]>=0.0.11") == (
-        'venom-orm[async-sqlite]>=0.0.11 ; python_version>="3.11"')
+    assert withExtras("venom-orm>=0.0.7,<0.1", "venom-orm[async-sqlite]>=0.0.12") == "venom-orm[async-sqlite]>=0.0.12,<0.1"
+    assert withExtras("Venom_Framework==0.0.20", "venom-framework[async]>=0.0.23") == "Venom_Framework[async]>=0.0.23"
+    assert withExtras("venom-orm", "venom-orm[async-sqlite]>=0.0.12") == "venom-orm[async-sqlite]>=0.0.12"
+    assert withExtras('venom-orm>=0.0.7 ; python_version>="3.11"', "venom-orm[async-sqlite]>=0.0.12") == (
+        'venom-orm[async-sqlite]>=0.0.12 ; python_version>="3.11"')
     # A newer minimum, or one already high enough, is left alone
-    assert withExtras("venom-orm[pgsql]>=0.0.12", "venom-orm[async-pgsql]>=0.0.11") == "venom-orm[pgsql,async-pgsql]>=0.0.12"
-    assert withExtras("venom-orm[async-sqlite]>=0.0.11,<0.1", "venom-orm[async-sqlite]>=0.0.11") == (
-        "venom-orm[async-sqlite]>=0.0.11,<0.1")
+    assert withExtras("venom-orm[pgsql]>=0.0.12", "venom-orm[async-pgsql]>=0.0.12") == "venom-orm[pgsql,async-pgsql]>=0.0.12"
+    assert withExtras("venom-orm[async-sqlite]>=0.0.12,<0.1", "venom-orm[async-sqlite]>=0.0.12") == (
+        "venom-orm[async-sqlite]>=0.0.12,<0.1")
 
 
 def test_make_commands_write_async_classes_once_the_project_uses_async(project, installer):
@@ -170,7 +170,7 @@ def test_make_commands_write_async_classes_once_the_project_uses_async(project, 
     assert "async def index(this, request: ctx.Request):" in (controllers / "PostController.py").read_text(encoding="utf-8")
     # Validation rules can query the database (exists, unique): the async controller validates off the loop
     apiController = (controllers / "PostController.py").read_text(encoding="utf-8")
-    assert apiController.count("data = await request.validateAsync({") == 2 and "request.validate({" not in apiController
+    assert apiController.count("data = await request.validate({") == 2 and apiController.count("request.validate({") == 2
     assert "async def edit(this" in (controllers / "PageController.py").read_text(encoding="utf-8")
     assert "async def __call__(this" in (controllers / "AboutController.py").read_text(encoding="utf-8")
     sync = (controllers / "SyncController.py").read_text(encoding="utf-8")

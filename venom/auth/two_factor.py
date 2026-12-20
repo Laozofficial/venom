@@ -32,6 +32,7 @@ import struct
 import time
 from typing import Any
 from urllib.parse import quote
+from venom.support.awaitable import teachOnWorkerThread
 
 LOGIN_ID_KEY = "login.id"
 LOGIN_REMEMBER_KEY = "login.remember"
@@ -330,3 +331,12 @@ def passwordConfirmedAt(request: Any) -> int:
 def markPasswordConfirmed(request: Any) -> None:
     """Remember that the user just typed their password, for the password.confirm middleware."""
     request.session().put("auth.password_confirmed_at", int(time.time()))
+
+
+# Async: in async code the calls that save the user or sign in are awaited, on a worker thread:
+# `await user.confirmTwoFactorAuthentication(code)`, `await TwoFactor.attempt(request, code)`.
+
+teachOnWorkerThread(TwoFactorAuthenticatable, ("enableTwoFactorAuthentication", "confirmTwoFactorAuthentication",
+                                                "disableTwoFactorAuthentication", "verifyTwoFactorCode", "useRecoveryCode",
+                                                "generateNewRecoveryCodes"))
+teachOnWorkerThread(TwoFactor, ("required", "challenge", "challengedUser", "attempt"))

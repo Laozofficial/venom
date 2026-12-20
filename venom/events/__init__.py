@@ -17,10 +17,10 @@ dict registers more; a listener that inherits ShouldQueue runs on the queue. Mod
 the dispatcher as `eloquent.created: app.Models.Order` and through the model's `dispatchesEvents`.
 `Event.fake()` records dispatches with assertDispatched and friends.
 
-A listener may be `async def`. Async code dispatches with `await Event.dispatchAsync(event)` (or
-`await OrderShipped.dispatchAsync(order)`): async listeners are awaited, sync ones run on a worker
+A listener may be `async def`. Async code dispatches with `await Event.dispatch(event)` (or
+`await OrderShipped.dispatch(order)`): async listeners are awaited, sync ones run on a worker
 thread. Plain dispatch() still runs an async listener when no event loop is running (a command, a
-queued job); inside async code it raises and points at dispatchAsync, as waiting there would stall
+queued job); inside async code it raises and points at dispatch, as waiting there would stall
 the loop.
 """
 
@@ -35,10 +35,12 @@ from typing import Any, Callable
 
 from venom.contracts import ShouldBroadcast, ShouldQueue
 from venom.support.asynchronous import isAsync, runAsync, runSync
+from venom.support.awaitable import awaitable, awaitableFunction
 
 Listener = Callable[..., Any] | type
 
 
+@awaitable
 class Dispatchable:
     """`OrderShipped.dispatch(order)` builds the event and dispatches it."""
 
@@ -47,8 +49,8 @@ class Dispatchable:
         return Event.dispatch(cls(*args, **kwargs))
 
     @classmethod
-    async def dispatchAsync(cls, *args: Any, **kwargs: Any) -> list[Any]:
-        return await Event.dispatchAsync(cls(*args, **kwargs))
+    async def _dispatchAsync(cls, *args: Any, **kwargs: Any) -> list[Any]:
+        return await Event._dispatchAsync(cls(*args, **kwargs))
 
     @classmethod
     def dispatchIf(cls, condition: Any, *args: Any, **kwargs: Any) -> list[Any] | None:
@@ -59,6 +61,14 @@ class Dispatchable:
         return None if condition else Event.dispatch(cls(*args, **kwargs))
 
     @classmethod
+    async def _dispatchIfAsync(cls, condition: Any, *args: Any, **kwargs: Any) -> list[Any] | None:
+        return await Event._dispatchAsync(cls(*args, **kwargs)) if condition else None
+
+    @classmethod
+    async def _dispatchUnlessAsync(cls, condition: Any, *args: Any, **kwargs: Any) -> list[Any] | None:
+        return None if condition else await Event._dispatchAsync(cls(*args, **kwargs))
+
+    @classmethod
     def broadcast(cls, *args: Any, **kwargs: Any) -> Any:
         """OrderShipped.broadcast(order).toOthers(): broadcast only, without running the listeners."""
         from venom.broadcasting import broadcast
@@ -66,6 +76,7 @@ class Dispatchable:
         return broadcast(cls(*args, **kwargs))
 
 
+@awaitable
 class Dispatcher:
     def __init__(this) -> None:
         this.listeners: dict[str, list[Listener]] = {}
@@ -157,7 +168,7 @@ class Dispatcher:
                 break
         return responses.result()
 
-    async def dispatchAsync(this, event: Any, payload: Any = None, halt: bool = False) -> Any:
+    async def _dispatchAsync(this, event: Any, payload: Any = None, halt: bool = False) -> Any:
         """dispatch() for async code: async listeners are awaited, sync ones run on a worker thread,
         in the order they were registered. Fakes, halting and a False that stops the rest work the same."""
         if this._faked(event, payload):
@@ -189,14 +200,14 @@ class Dispatcher:
 
         broadcaster.queue(event)
 
-    async def untilAsync(this, event: Any, payload: Any = None) -> Any:
-        return await this.dispatchAsync(event, payload, halt=True)
+    async def _untilAsync(this, event: Any, payload: Any = None) -> Any:
+        return await this._dispatchAsync(event, payload, halt=True)
 
-    async def dispatchIfAsync(this, condition: Any, event: Any, payload: Any = None) -> Any:
-        return await this.dispatchAsync(event, payload) if condition else None
+    async def _dispatchIfAsync(this, condition: Any, event: Any, payload: Any = None) -> Any:
+        return await this._dispatchAsync(event, payload) if condition else None
 
-    async def dispatchUnlessAsync(this, condition: Any, event: Any, payload: Any = None) -> Any:
-        return None if condition else await this.dispatchAsync(event, payload)
+    async def _dispatchUnlessAsync(this, condition: Any, event: Any, payload: Any = None) -> Any:
+        return None if condition else await this._dispatchAsync(event, payload)
 
     def until(this, event: Any, payload: Any = None) -> Any:
         return this.dispatch(event, payload, halt=True)
@@ -293,7 +304,7 @@ def _awaitFromSyncCode(awaitable: Any, name: str, listener: Listener) -> Any:
             raise
         listenerName = getattr(listener, "__qualname__", None) or type(listener).__name__
         raise RuntimeError(f"The [{name}] event has an async listener ({listenerName}), and it was dispatched with dispatch() "
-                           f"inside async code. Use `await Event.dispatchAsync(event)` there instead.") from None
+                           f"inside async code. Use `await Event.dispatch(event)` there instead.") from None
 
 
 def _invoke(handler: Callable, arguments: list[Any]) -> Any:
@@ -424,6 +435,7 @@ def _asList(value: Any) -> list[Any]:
     return list(value) if isinstance(value, (list, tuple, set)) else [value]
 
 
+@awaitable
 class EventFacade:
     dispatcher = Dispatcher()
 
@@ -440,24 +452,24 @@ class EventFacade:
         return cls.dispatcher.dispatch(event, payload)
 
     @classmethod
-    async def dispatchAsync(cls, event: Any, payload: Any = None) -> Any:
-        return await cls.dispatcher.dispatchAsync(event, payload)
+    async def _dispatchAsync(cls, event: Any, payload: Any = None) -> Any:
+        return await cls.dispatcher._dispatchAsync(event, payload)
 
     @classmethod
     def until(cls, event: Any, payload: Any = None) -> Any:
         return cls.dispatcher.until(event, payload)
 
     @classmethod
-    async def untilAsync(cls, event: Any, payload: Any = None) -> Any:
-        return await cls.dispatcher.untilAsync(event, payload)
+    async def _untilAsync(cls, event: Any, payload: Any = None) -> Any:
+        return await cls.dispatcher._untilAsync(event, payload)
 
     @classmethod
-    async def dispatchIfAsync(cls, condition: Any, event: Any, payload: Any = None) -> Any:
-        return await cls.dispatcher.dispatchIfAsync(condition, event, payload)
+    async def _dispatchIfAsync(cls, condition: Any, event: Any, payload: Any = None) -> Any:
+        return await cls.dispatcher._dispatchIfAsync(condition, event, payload)
 
     @classmethod
-    async def dispatchUnlessAsync(cls, condition: Any, event: Any, payload: Any = None) -> Any:
-        return await cls.dispatcher.dispatchUnlessAsync(condition, event, payload)
+    async def _dispatchUnlessAsync(cls, condition: Any, event: Any, payload: Any = None) -> Any:
+        return await cls.dispatcher._dispatchUnlessAsync(condition, event, payload)
 
     @classmethod
     def dispatchIf(cls, condition: Any, event: Any, payload: Any = None) -> Any:
@@ -538,14 +550,14 @@ class EventFacade:
 Event = EventFacade
 
 
+async def _eventAsync(target: Any, payload: Any = None) -> Any:
+    return await Event._dispatchAsync(target, payload)
+
+
+@awaitableFunction(_eventAsync)
 def event(target: Any, payload: Any = None) -> Any:
-    """`event(OrderShipped(order))`, Laravel's helper."""
+    """`event(OrderShipped(order))`, Laravel's helper; `await event(OrderShipped(order))` in async code."""
     return Event.dispatch(target, payload)
-
-
-async def eventAsync(target: Any, payload: Any = None) -> Any:
-    """`await eventAsync(OrderShipped(order))`: the helper for async code."""
-    return await Event.dispatchAsync(target, payload)
 
 
 # Discovery and boot -------------------------------------------------------------------------------------
@@ -595,4 +607,4 @@ def discoverForApplication(app: Any) -> None:
 
 
 __all__ = ["Dispatchable", "Dispatcher", "Event", "EventFacade", "EventFake", "bootEvents",
-           "discoverForApplication", "discoverListeners", "event", "eventAsync", "eventName", "registerProviderListeners"]
+           "discoverForApplication", "discoverListeners", "event", "_eventAsync", "eventName", "registerProviderListeners"]

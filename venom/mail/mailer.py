@@ -9,7 +9,7 @@
     Mail.fake()
     Mail.assertSent(OrderShipped, lambda mail: mail.hasTo(user.email))
 
-    await Mail.to(user).sendAsync(OrderShipped(order))                  # async code: nothing blocks the event loop
+    await Mail.to(user).send(OrderShipped(order))                  # async code: nothing blocks the event loop
 """
 
 from __future__ import annotations
@@ -33,9 +33,10 @@ from venom.mail.transports import (
     SesTransport,
     SmtpTransport,
     Transport,
-    sendWithTransportAsync,
+    _sendWithTransportAsync,
 )
 from venom.support.asynchronous import runSync
+from venom.support.awaitable import awaitable, syncCode
 
 
 class Renderer:
@@ -71,6 +72,7 @@ class Renderer:
         raise FileNotFoundError(f"Mail view [{view}] not found. Create resources/views/{view.replace('.', '/')}.fang.html.")
 
 
+@awaitable
 class Mailer:
     """One configured mailer: a transport plus the from / reply-to / to overrides."""
 
@@ -148,6 +150,27 @@ class Mailer:
         Bus.dispatch(job)
         return None
 
+    async def _queueAsync(this, view: Any, queue: str | None = None) -> SentMessage | None:
+        """queue() for async code: the job is pushed without blocking the event loop. A plain view is sent now."""
+        if not isinstance(view, Mailable):
+            return await this._sendAsync(view)
+        from venom.queue import Bus
+
+        view.mailer(this.name)
+        await Bus._dispatchAsync(_queuedMailableJob(view, queue))
+        return None
+
+    async def _laterAsync(this, delay: Any, view: Any, queue: str | None = None) -> SentMessage | None:
+        if not isinstance(view, Mailable):
+            return await this._sendAsync(view)
+        from venom.queue import Bus
+
+        view.mailer(this.name)
+        job = _queuedMailableJob(view, queue)
+        job.delay(delay)
+        await Bus._dispatchAsync(job)
+        return None
+
     def raw(this, text: str, callback: Callable[[Message], Any]) -> SentMessage | None:
         return this._sendViews({"raw": text}, {}, callback)
 
@@ -167,35 +190,35 @@ class Mailer:
 
     # Async -----------------------------------------------------------------------------------------
     #
-    # await Mail.to(user).sendAsync(OrderShipped(order)). The message is built (envelope, views,
+    # await Mail.to(user).send(OrderShipped(order)). The message is built (envelope, views,
     # attachments) on a worker thread, as a mailable's content may read the database; then the
-    # sending listeners run, the transport's sendAsync delivers it, and the sent listeners run.
+    # sending listeners run, the transport's send delivers it, and the sent listeners run.
 
-    async def sendAsync(this, view: Any, data: dict[str, Any] | None = None, callback: Callable[[Message], Any] | None = None) -> SentMessage | None:
+    async def _sendAsync(this, view: Any, data: dict[str, Any] | None = None, callback: Callable[[Message], Any] | None = None) -> SentMessage | None:
         if isinstance(view, Mailable):
-            return await this.sendMailableAsync(view)
+            return await this._sendMailableAsync(view)
         message = await runSync(this._viewMessage, view, data or {}, callback)
-        return await this.sendMessageAsync(message, None)
+        return await this._sendMessageAsync(message, None)
 
-    async def sendMailableAsync(this, mailable: Mailable) -> SentMessage | None:
+    async def _sendMailableAsync(this, mailable: Mailable) -> SentMessage | None:
         message = await runSync(this.buildMessage, mailable)
-        return await this.sendMessageAsync(message, mailable)
+        return await this._sendMessageAsync(message, mailable)
 
-    async def sendMessageAsync(this, message: Message, mailable: Mailable | None) -> SentMessage | None:
+    async def _sendMessageAsync(this, message: Message, mailable: Mailable | None) -> SentMessage | None:
         if not this._readyToSend(message, mailable):
             return None
-        sent = await sendWithTransportAsync(this._transport, message)
+        sent = await _sendWithTransportAsync(this._transport, message)
         this._afterSending(sent, mailable)
         return sent
 
-    async def rawAsync(this, text: str, callback: Callable[[Message], Any]) -> SentMessage | None:
-        return await this.sendAsync({"raw": text}, {}, callback)
+    async def _rawAsync(this, text: str, callback: Callable[[Message], Any]) -> SentMessage | None:
+        return await this._sendAsync({"raw": text}, {}, callback)
 
-    async def htmlAsync(this, html: str, callback: Callable[[Message], Any]) -> SentMessage | None:
-        return await this.sendAsync({"html": html}, {}, callback)
+    async def _htmlAsync(this, html: str, callback: Callable[[Message], Any]) -> SentMessage | None:
+        return await this._sendAsync({"html": html}, {}, callback)
 
-    async def plainAsync(this, view: str, data: dict[str, Any] | None = None, callback: Callable[[Message], Any] | None = None) -> SentMessage | None:
-        return await this.sendAsync({"text": view}, data or {}, callback)
+    async def _plainAsync(this, view: str, data: dict[str, Any] | None = None, callback: Callable[[Message], Any] | None = None) -> SentMessage | None:
+        return await this._sendAsync({"text": view}, data or {}, callback)
 
     def sendMailable(this, mailable: Mailable) -> SentMessage | None:
         return this.sendMessage(this.buildMessage(mailable), mailable)
@@ -343,6 +366,7 @@ def _queuedMailableJob(mailable: Mailable, queue: str | None):
     return job
 
 
+@awaitable
 class PendingMail:
     """`Mail.to(...)` before `.send(mailable)`: the recipients travel on the mailable."""
 
@@ -390,22 +414,28 @@ class PendingMail:
     def sendNow(this, mailable: Mailable) -> SentMessage | None:
         return this.mailer.send(this.fill(mailable))
 
-    async def sendAsync(this, mailable: Mailable) -> SentMessage | None:
+    async def _sendAsync(this, mailable: Mailable) -> SentMessage | None:
         """send() for async code. A ShouldQueue mailable is queued, as with send(), without blocking."""
         from venom.contracts import ShouldQueue
 
         if isinstance(mailable, ShouldQueue):
-            return await runSync(this.queue, mailable)
-        return await this.mailer.sendAsync(this.fill(mailable))
+            return await this._queueAsync(mailable)
+        return await this.mailer._sendAsync(this.fill(mailable))
 
-    async def sendNowAsync(this, mailable: Mailable) -> SentMessage | None:
-        return await this.mailer.sendAsync(this.fill(mailable))
+    async def _sendNowAsync(this, mailable: Mailable) -> SentMessage | None:
+        return await this.mailer._sendAsync(this.fill(mailable))
 
     def queue(this, mailable: Mailable) -> SentMessage | None:
         return this.mailer.queue(this.fill(mailable))
 
     def later(this, delay: Any, mailable: Mailable) -> SentMessage | None:
         return this.mailer.later(delay, this.fill(mailable))
+
+    async def _queueAsync(this, mailable: Mailable) -> SentMessage | None:
+        return await this.mailer._queueAsync(this.fill(mailable))
+
+    async def _laterAsync(this, delay: Any, mailable: Mailable) -> SentMessage | None:
+        return await this.mailer._laterAsync(delay, this.fill(mailable))
 
 
 class MailManager:
@@ -637,6 +667,7 @@ class MailFake:
         raise AssertionError(f"Nothing was sent to [{address}].")
 
 
+@awaitable
 class FakeMailer(Mailer):
     def __init__(this, fake: MailFake, name: str) -> None:
         super().__init__(name, ArrayTransport(), fake.manager.renderer)
@@ -649,10 +680,11 @@ class FakeMailer(Mailer):
             return None
         return super().send(view, data, callback)
 
-    async def sendAsync(this, view: Any, data: dict[str, Any] | None = None, callback: Callable[[Message], Any] | None = None) -> SentMessage | None:
+    async def _sendAsync(this, view: Any, data: dict[str, Any] | None = None, callback: Callable[[Message], Any] | None = None) -> SentMessage | None:
         if isinstance(view, Mailable):
-            return this.send(view)
-        return await super().sendAsync(view, data, callback)
+            with syncCode():  # the store answers in place
+                return this.send(view)
+        return await super()._sendAsync(view, data, callback)
 
     def queue(this, view: Any, queue: str | None = None) -> SentMessage | None:
         if isinstance(view, Mailable):
@@ -663,6 +695,15 @@ class FakeMailer(Mailer):
 
     def later(this, delay: Any, view: Any, queue: str | None = None) -> SentMessage | None:
         return this.queue(view, queue)
+
+    async def _queueAsync(this, view: Any, queue: str | None = None) -> SentMessage | None:
+        if isinstance(view, Mailable):
+            with syncCode():  # the store answers in place
+                return this.queue(view, queue)
+        return await this._sendAsync(view)
+
+    async def _laterAsync(this, delay: Any, view: Any, queue: str | None = None) -> SentMessage | None:
+        return await this._queueAsync(view, queue)
 
 
 def _matchesMailable(item: Mailable, wanted: Any) -> bool:
@@ -679,6 +720,7 @@ def _name(mailable: Any) -> str:
     return mailable if isinstance(mailable, str) else type(mailable).__name__
 
 
+@awaitable
 class MailFacade:
     """`Mail` in application code. Class-level, like every Laravel facade."""
 
@@ -715,26 +757,26 @@ class MailFacade:
         return cls.send(view, data, callback)
 
     @classmethod
-    async def sendAsync(cls, view: Any, data: dict[str, Any] | None = None, callback: Callable[[Message], Any] | None = None) -> SentMessage | None:
+    async def _sendAsync(cls, view: Any, data: dict[str, Any] | None = None, callback: Callable[[Message], Any] | None = None) -> SentMessage | None:
         if isinstance(view, Mailable) and view.mailerName():
-            return await cls.manager.mailer(view.mailerName()).sendAsync(view)
-        return await cls.manager.mailer().sendAsync(view, data, callback)
+            return await cls.manager.mailer(view.mailerName())._sendAsync(view)
+        return await cls.manager.mailer()._sendAsync(view, data, callback)
 
     @classmethod
-    async def sendNowAsync(cls, view: Any, data: dict[str, Any] | None = None, callback: Callable[[Message], Any] | None = None) -> SentMessage | None:
-        return await cls.sendAsync(view, data, callback)
+    async def _sendNowAsync(cls, view: Any, data: dict[str, Any] | None = None, callback: Callable[[Message], Any] | None = None) -> SentMessage | None:
+        return await cls._sendAsync(view, data, callback)
 
     @classmethod
-    async def rawAsync(cls, text: str, callback: Callable[[Message], Any]) -> SentMessage | None:
-        return await cls.manager.mailer().rawAsync(text, callback)
+    async def _rawAsync(cls, text: str, callback: Callable[[Message], Any]) -> SentMessage | None:
+        return await cls.manager.mailer()._rawAsync(text, callback)
 
     @classmethod
-    async def htmlAsync(cls, html: str, callback: Callable[[Message], Any]) -> SentMessage | None:
-        return await cls.manager.mailer().htmlAsync(html, callback)
+    async def _htmlAsync(cls, html: str, callback: Callable[[Message], Any]) -> SentMessage | None:
+        return await cls.manager.mailer()._htmlAsync(html, callback)
 
     @classmethod
-    async def plainAsync(cls, view: str, data: dict[str, Any] | None = None, callback: Callable[[Message], Any] | None = None) -> SentMessage | None:
-        return await cls.manager.mailer().plainAsync(view, data, callback)
+    async def _plainAsync(cls, view: str, data: dict[str, Any] | None = None, callback: Callable[[Message], Any] | None = None) -> SentMessage | None:
+        return await cls.manager.mailer()._plainAsync(view, data, callback)
 
     @classmethod
     def queue(cls, view: Any, queue: str | None = None) -> SentMessage | None:
@@ -745,6 +787,16 @@ class MailFacade:
     @classmethod
     def later(cls, delay: Any, view: Any, queue: str | None = None) -> SentMessage | None:
         return cls.manager.mailer().later(delay, view, queue)
+
+    @classmethod
+    async def _queueAsync(cls, view: Any, queue: str | None = None) -> SentMessage | None:
+        if isinstance(view, Mailable) and view.mailerName():
+            return await cls.manager.mailer(view.mailerName())._queueAsync(view, queue)
+        return await cls.manager.mailer()._queueAsync(view, queue)
+
+    @classmethod
+    async def _laterAsync(cls, delay: Any, view: Any, queue: str | None = None) -> SentMessage | None:
+        return await cls.manager.mailer()._laterAsync(delay, view, queue)
 
     @classmethod
     def raw(cls, text: str, callback: Callable[[Message], Any]) -> SentMessage | None:

@@ -11,6 +11,26 @@ read and patched:
 
 ## [Unreleased]
 
+## [0.0.23] - 2026-12-20
+
+### Changed
+
+- **Async works the way AdonisJS does it: one name for each call.** Inside async code you await the call you already know: `await Storage.get("report.csv")`, `await Cache.remember("stats", 60, build)`, `await Mail.to(user).send(Welcome(user))`, `await Auth.attempt(credentials)`, `await request.validate(rules)`, `await ProcessPodcast.dispatch(podcast).onQueue("audio")`. Everywhere else the same call runs sync, as it always has. The `...Async` names from 0.0.21 and 0.0.22 (`getAsync`, `validateAsync`, `dispatchAsync`, `broadcastAsync` and the rest) are gone: drop the `Async` and keep the `await`.
+- "Inside async code" means an event loop runs in this thread. A sync controller, middleware or listener runs on a worker thread and keeps getting plain results, even in an app that serves async requests. Templates, error pages and the step that turns an action's result into a response (resources included) run as sync code, so `auth().user()` in a template or `request.user()` in a resource keeps working in an async action. `request.user()` itself is awaited in async code, like `auth().user()`.
+- Every call that waits on something can be awaited: queues, chains and batches, events and broadcasting, mail (`send`, `queue`, `later`), notifications, cache and rate limiting, sessions, storage and uploads (`await request.file("avatar").store("avatars")`), the HTTP client, validation, auth, gates, hashing, password resets and two-factor, and raw SQL on `from venom import DB`. Auth, validation, batches and uploads run their sync call on a worker thread that sees the request's context; the others use their async drivers where there is one.
+- A mail transport, notification channel, cache store, session store or queue connection of your own can be written as `async def send(...)` (or `get`, `put`, `push`...): async code awaits it and sync code runs it to the end.
+
+### Added
+
+- `MissingAwait`. Forgetting the await in async code is an error, never a silent bug: using what came back (`contents.decode()`, `if Cache.has("k"):`, `f"{Storage.size(path)}"`) raises it, naming the call, and a call whose result is dropped (`Cache.put("k", 1, 60)` with no await) raises it at the next await. An async action that leaves a call un-awaited fails its request with it, VenomORM's queries included.
+- `venom check:async` reads the app's `async def` functions and lists the calls that do I/O without `await`, with the file and line, before the code runs.
+- `runAsync()` takes a callable too, so its calls take their async path from sync code: `runAsync(lambda: Storage.get("report.csv"))`.
+- `DB.cursor(sql)` on `from venom import DB`, for `for row in DB.cursor(sql)` and `async for` in async code.
+
+### Upgrading
+
+- Needs venom-orm 0.0.12 or later, which works the same way; `venom install:async` asks for both. Drop `Async` from the names you call (`await User.findAsync(1)` becomes `await User.find(1)`), then run `venom check:async` to find any call in async code still missing its `await`.
+
 ## [0.0.22] - 2026-12-20
 
 ### Added

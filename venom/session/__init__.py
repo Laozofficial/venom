@@ -14,7 +14,7 @@ under `redis`, with Venom's own client: nothing to install), `array` (tests and 
 middleware in the `web` group loads the session before the route runs and saves it after.
 
 Async code reads the session the same way (it is in memory once loaded). Loading and saving have
-async forms that never block the event loop: `await session.saveAsync()`, `await session.regenerateAsync()`,
+async forms that never block the event loop: `await session.save()`, `await session.regenerate()`,
 and `StartSession.handleAsync` with `SessionManager.startRequestAsync` / `finishRequestAsync` around an
 async action. Redis goes through redis.asyncio; file and database run on a worker thread.
 """

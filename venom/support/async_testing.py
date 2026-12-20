@@ -5,7 +5,7 @@
     pytest_plugins = ["venom.support.async_testing"]
 
     async def test_the_report_counts_orders():
-        assert await Order.query().countAsync() == 3
+        assert await Order.query().count() == 3
 
 Each async test gets an event loop of its own. A test marked for another plugin
 (@pytest.mark.asyncio, @pytest.mark.anyio, @pytest.mark.trio) is left to that plugin.

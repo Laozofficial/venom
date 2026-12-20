@@ -29,6 +29,7 @@ FRAMEWORK_COMMANDS = {
     "lang:publish": "venom.console.commands.publish:LangPublishCommand",
     "install:precognition": "venom.console.commands.precognition:InstallPrecognitionCommand",
     "install:async": "venom.console.commands.asynchronous:InstallAsyncCommand",
+    "check:async": "venom.console.commands.check_async:CheckAsyncCommand",
 }
 
 

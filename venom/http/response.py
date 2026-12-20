@@ -14,7 +14,7 @@ class StreamedResponse(StreamingResponse):
     Context (auth, the session, context()) stays current for the whole stream.
 
         async def report(request: ctx.Request):
-            async for row in Order.query().cursorAsync():
+            async for row in Order.query().cursor():
                 yield f"{row.id},{row.total}\\n"
     """
 

@@ -18,6 +18,7 @@ from venom_validator import ValidationException, Validator
 from venom_validator.validator import ValidatedInput, dataGet
 
 from venom.http.request import Request
+from venom.support.awaitable import syncCode, teachOnWorkerThread
 
 
 class FormRequest(Request):
@@ -133,12 +134,15 @@ class FormRequest(Request):
     def validator(this) -> Validator:
         return this.getValidatorInstance()
 
+    # The form request was validated before the action ran, so these answer in place, async code too
     def validated(this, key: str | None = None, default: Any = None) -> Any:
-        data = this.getValidatorInstance().validated()
+        with syncCode():
+            data = this.getValidatorInstance().validated()
         return data if key is None else dataGet(data, key, default)
 
     def safe(this, keys: list[str] | None = None) -> ValidatedInput | dict[str, Any]:
-        return this.getValidatorInstance().safe(keys)
+        with syncCode():
+            return this.getValidatorInstance().safe(keys)
 
     def merge(this, values: dict[str, Any]) -> "FormRequest":
         """Used from prepareForValidation(): request.merge({'slug': slugify(request.input('title'))})."""
@@ -160,6 +164,12 @@ def validator(data: dict[str, Any] | None = None, rules: dict[str, Any] | None =
               messages: dict[str, str] | None = None, attributes: dict[str, str] | None = None) -> Validator:
     """Laravel's validator() helper: a Validator you run yourself."""
     return Validator(data or {}, rules or {}, messages, attributes)
+
+
+# Async: in async code a Validator you run yourself is awaited, `await validator.validate()`. Rules such
+# as exists and unique query the database, so they run on a worker thread and the event loop stays free.
+
+teachOnWorkerThread(Validator, ("validate", "validateWithBag", "validated", "passes", "fails"))
 
 
 _translatedRules: set[str] = set()

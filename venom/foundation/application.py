@@ -44,9 +44,11 @@ from venom.http.request import Request
 from venom.http.response import StreamedResponse
 from venom.routing.route import Route, RouteDefinition
 from venom.support.asynchronous import isAsync, runSync
+from venom.support.awaitable import freshMissedAwaits, raiseMissedAwaits, syncCode
 from venom.support.config import config, loadDefaults, loadFromFolder
 from venom.support.env import loadEnv
 from venom.view import setViewPaths
+from venom.support.awaitable import awaitable
 
 _current: "Application | None" = None
 
@@ -605,7 +607,9 @@ class Application:
     async def _respondAsync(this, route: RouteDefinition, request: Request) -> Any:
         """_respond for an `async def` action, on the event loop. Exceptions are rendered the same way."""
         try:
-            return _toResponse(await this._invokeAsync(route, request))
+            result = await this._invokeAsync(route, request)
+            with syncCode():  # turning the result into a response is sync code, as a template is
+                return _toResponse(result)
         except Exception as error:
             rendered = this._renderException(request, error)
             if rendered is None:
@@ -620,10 +624,12 @@ class Application:
 
         handler, _controller = _resolveAction(route.action)
         requestContext = context()
+        freshMissedAwaits()
         if this._preparesOnThread(route, handler):
             finished, value = await runSync(this._prepareCall, route, request, handler, requestContext)
         else:
-            finished, value = this._prepareCall(route, request, handler, requestContext)
+            with syncCode():  # nothing here queries, so the calls answer in place
+                finished, value = this._prepareCall(route, request, handler, requestContext)
         if finished:
             return await _awaited(value)
         if request.isPrecognitive():
@@ -633,8 +639,12 @@ class Application:
                 await _awaited(handler(**value))
             except PrecognitionPassed:
                 pass
+            raiseMissedAwaits()
             return successResponse()
-        return await _awaited(handler(**value))
+        result = await _awaited(handler(**value))
+        # A call the action made without await never ran: fail loudly rather than answer as if it had
+        raiseMissedAwaits()
+        return result
 
     def _prepareCall(this, route: RouteDefinition, request: Request, handler: Any,
                      requestContext: Context) -> tuple[bool, Any]:
@@ -680,7 +690,9 @@ class Application:
             extra["url"] = str(incoming.url)
             extra["method"] = incoming.method
         try:
-            this.exceptions.reportException(error, extra)
+            # Reporting may run on the event loop's thread; its throttle, log and callbacks answer in place
+            with syncCode():
+                this.exceptions.reportException(error, extra)
         except Exception:  # noqa: BLE001  (a failing report callback must not hide the real error)
             pass
 
@@ -688,11 +700,12 @@ class Application:
         """The exception's own render(), then withExceptions render callbacks, then the framework's."""
         from venom.auth.errors import renderException
 
-        custom = this.exceptions.renderUsingCallbacks(request, error)
-        response = _toResponse(custom) if custom is not None else renderException(request, error)
-        if response is None:
-            return None
-        return this.exceptions.applyRespond(response, error, request)
+        with syncCode():  # an error page is rendered in place, on whichever thread it happened
+            custom = this.exceptions.renderUsingCallbacks(request, error)
+            response = _toResponse(custom) if custom is not None else renderException(request, error)
+            if response is None:
+                return None
+            return this.exceptions.applyRespond(response, error, request)
 
     async def _notFound(this, incoming: StarletteRequest, error: Exception) -> Response:
         status = getattr(error, "status_code", 404)
@@ -919,6 +932,7 @@ def _toResponse(result: Any) -> Response:
     return HTMLResponse(str(result))
 
 
+@awaitable
 class VenomRoute(StarletteRoute):
     """A Starlette route that also checks the route's domain and its where() constraints, so a
     request that fails them falls through to the next route, as Laravel's router does."""

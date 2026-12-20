@@ -12,8 +12,8 @@ a prefix), plus Storage.extend for one of your own. 'read-only': True makes any 
 config/filesystems.py holds the disks; `venom storage:link` makes public/storage point at
 storage/app/public, and a local disk with `serve` set is also served by the app at its `url`.
 
-Async code uses the same methods with Async: `await Storage.disk('s3').putAsync(path, contents)`,
-`await Storage.getAsync(path)`. A local disk reads and writes through aiofiles (`venom install:async`);
+Async code uses the same methods with Async: `await Storage.disk('s3').put(path, contents)`,
+`await Storage.get(path)`. A local disk reads and writes through aiofiles (`venom install:async`);
 every other disk runs the sync method on a worker thread, so the event loop is never held up.
 """
 
@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from venom.support.asynchronous import requirePackage, runSync
+from venom.support.awaitable import awaitable, teach
 
 
 class FileNotFoundException(FileNotFoundError):
@@ -313,7 +314,7 @@ class Disk:
 # ones that read or write file contents, to use aiofiles.
 
 _DISK_IO_METHODS = ["exists", "missing", "fileExists", "fileMissing", "directoryExists", "directoryMissing", "get", "getString",
-                    "json", "size", "lastModified", "mimeType", "checksum", "put", "write", "writeStream", "putFile", "putFileAs",
+                    "json", "readStream", "size", "lastModified", "mimeType", "checksum", "put", "write", "writeStream", "putFile", "putFileAs",
                     "prepend", "append", "delete", "deleteOne", "copy", "move", "getVisibility", "setVisibility", "files",
                     "allFiles", "directories", "allDirectories", "makeDirectory", "deleteDirectory", "temporaryUrl"]
 
@@ -322,15 +323,19 @@ def _onWorkerThread(name: str) -> Callable:
     async def method(this: Disk, *args: Any, **kwargs: Any) -> Any:
         return await runSync(getattr(this, name), *args, **kwargs)
 
-    method.__name__ = method.__qualname__ = name + "Async"
-    method.__doc__ = f"{name}() for async code, on a worker thread."
+    method.__name__ = method.__qualname__ = "_" + name + "Async"
+    method.__doc__ = f"`await disk.{name}(...)` in async code: {name}() on a worker thread."
     return method
 
 
+# Every disk answers `await disk.get(...)` in async code and `disk.get(...)` everywhere else. A disk
+# with an async client overrides _getAsync and the others; the rest read and write on a worker thread.
 for _name in _DISK_IO_METHODS:
-    setattr(Disk, _name + "Async", _onWorkerThread(_name))
+    setattr(Disk, "_" + _name + "Async", _onWorkerThread(_name))
+awaitable(Disk)
 
 
+@awaitable
 class LocalDisk(Disk):
     """A folder on this machine. The private disk is storage/app/private, the public one storage/app/public."""
 
@@ -400,7 +405,7 @@ class LocalDisk(Disk):
     def _aiofiles(this) -> Any:
         return requirePackage("aiofiles", "Async local disk files", "aiofiles")
 
-    async def getAsync(this, path: str) -> bytes | None:
+    async def _getAsync(this, path: str) -> bytes | None:
         aiofiles = this._aiofiles()
         target = this._full(path)
         if not target.is_file():
@@ -408,7 +413,7 @@ class LocalDisk(Disk):
         async with aiofiles.open(target, "rb") as file:
             return await file.read()
 
-    async def writeAsync(this, path: str, data: bytes, options: dict[str, Any]) -> bool:
+    async def _writeAsync(this, path: str, data: bytes, options: dict[str, Any]) -> bool:
         aiofiles = this._aiofiles()
         target = this._full(path)
         try:
@@ -419,42 +424,42 @@ class LocalDisk(Disk):
             return this._writeFailed(path, error)
         return this._afterWrite(path, options)
 
-    async def putAsync(this, path: str, contents: Any, options: Any = None) -> bool | str:
+    async def _putAsync(this, path: str, contents: Any, options: Any = None) -> bool | str:
         if _isUpload(contents):
-            return await this.putFileAsync(path, contents, options)
-        return await this.writeAsync(path, _toBytes(contents), _options(options))
+            return await this._putFileAsync(path, contents, options)
+        return await this._writeAsync(path, _toBytes(contents), _options(options))
 
-    async def writeStreamAsync(this, path: str, stream: Any, options: Any = None) -> bool:
-        return await this.writeAsync(path, _toBytes(stream), _options(options))
+    async def _writeStreamAsync(this, path: str, stream: Any, options: Any = None) -> bool:
+        return await this._writeAsync(path, _toBytes(stream), _options(options))
 
-    async def putFileAsync(this, path: str, file: Any = None, options: Any = None) -> str | bool:
+    async def _putFileAsync(this, path: str, file: Any = None, options: Any = None) -> str | bool:
         if file is None:
             path, file = "", path
-        return await this.putFileAsAsync(path, file, _hashName(file), options)
+        return await this._putFileAsAsync(path, file, _hashName(file), options)
 
-    async def putFileAsAsync(this, path: str, file: Any, name: str | None = None, options: Any = None) -> str | bool:
+    async def _putFileAsAsync(this, path: str, file: Any, name: str | None = None, options: Any = None) -> str | bool:
         target, data, settings = _fileTarget(path, file, name, options)
-        return target if await this.writeAsync(target, data, settings) else False
+        return target if await this._writeAsync(target, data, settings) else False
 
-    async def getStringAsync(this, path: str, encoding: str = "utf-8") -> str | None:
-        data = await this.getAsync(path)
+    async def _getStringAsync(this, path: str, encoding: str = "utf-8") -> str | None:
+        data = await this._getAsync(path)
         return None if data is None else data.decode(encoding)
 
-    async def jsonAsync(this, path: str) -> Any:
-        data = await this.getAsync(path)
+    async def _jsonAsync(this, path: str) -> Any:
+        data = await this._getAsync(path)
         return None if data is None else json.loads(data.decode("utf-8"))
 
-    async def checksumAsync(this, path: str, algorithm: str = "md5") -> str | None:
-        data = await this.getAsync(path)
+    async def _checksumAsync(this, path: str, algorithm: str = "md5") -> str | None:
+        data = await this._getAsync(path)
         return None if data is None else hashlib.new(algorithm, data).hexdigest()
 
-    async def prependAsync(this, path: str, data: str | bytes, separator: str = "\n") -> bool:
-        existing = await this.getAsync(path) if this.exists(path) else None
-        return await this.writeAsync(path, _prepended(existing, _toBytes(data), separator), {})
+    async def _prependAsync(this, path: str, data: str | bytes, separator: str = "\n") -> bool:
+        existing = await this._getAsync(path) if await this._existsAsync(path) else None
+        return await this._writeAsync(path, _prepended(existing, _toBytes(data), separator), {})
 
-    async def appendAsync(this, path: str, data: str | bytes, separator: str = "\n") -> bool:
-        existing = await this.getAsync(path) if this.exists(path) else None
-        return await this.writeAsync(path, _appended(existing, _toBytes(data), separator), {})
+    async def _appendAsync(this, path: str, data: str | bytes, separator: str = "\n") -> bool:
+        existing = await this._getAsync(path) if await this._existsAsync(path) else None
+        return await this._writeAsync(path, _appended(existing, _toBytes(data), separator), {})
 
     def deleteOne(this, path: str) -> bool:
         target = this._full(path)
@@ -1017,16 +1022,7 @@ for _name in ["exists", "missing", "fileExists", "fileMissing", "directoryExists
               "response", "download", "assertExists", "assertMissing", "assertCount", "assertDirectoryEmpty", "assertDirectoryExists"]:
     setattr(StorageFacade, _name, _forward(_name))
 
-def _forwardAsync(name: str) -> Callable:
-    async def method(cls, *args: Any, **kwargs: Any) -> Any:
-        return await getattr(cls.manager.disk(), name)(*args, **kwargs)
-
-    method.__name__ = name
-    return classmethod(method)
-
-
-for _name in _DISK_IO_METHODS:
-    setattr(StorageFacade, _name + "Async", _forwardAsync(_name + "Async"))
+# Storage.get(...) forwards to the default disk's get(), which is awaited in async code
 
 Storage = StorageFacade
 
@@ -1070,15 +1066,45 @@ def _storePubliclyAsOn(file: Any, path: str, name: str | None = None, options: A
     return _storeAsOn(file, path, name, settings)
 
 
+async def _storeOnAsync(file: Any, path: str, options: Any = None) -> str | bool:
+    """`path = await request.file('avatar').storeAsync('avatars', 'public')`: written without blocking the event loop."""
+    settings = _uploadOptions(options)
+    disk = settings.pop("disk", None)
+    return await Storage.disk(disk)._putFileAsync(path, file, settings)
+
+
+async def _storeAsOnAsync(file: Any, path: str, name: str | None = None, options: Any = None) -> str | bool:
+    if name is not None and not isinstance(name, str):
+        options, name = name, None
+    settings = _uploadOptions(options)
+    disk = settings.pop("disk", None)
+    return await Storage.disk(disk)._putFileAsAsync(path, file, name or _hashName(file), settings)
+
+
+async def _storePubliclyOnAsync(file: Any, path: str, options: Any = None) -> str | bool:
+    settings = _uploadOptions(options)
+    settings["visibility"] = "public"
+    return await _storeOnAsync(file, path, settings)
+
+
+async def _storePubliclyAsOnAsync(file: Any, path: str, name: str | None = None, options: Any = None) -> str | bool:
+    if name is not None and not isinstance(name, str):
+        options, name = name, None
+    settings = _uploadOptions(options)
+    settings["visibility"] = "public"
+    return await _storeAsOnAsync(file, path, name, settings)
+
+
 def _teachUploadedFile() -> None:
     try:
         from venom_validator import UploadedFile
     except ImportError:  # pragma: no cover
         return
-    UploadedFile.store = _storeOn  # type: ignore[method-assign]
-    UploadedFile.storeAs = _storeAsOn  # type: ignore[method-assign]
-    UploadedFile.storePublicly = _storePubliclyOn  # type: ignore[attr-defined]
-    UploadedFile.storePubliclyAs = _storePubliclyAsOn  # type: ignore[attr-defined]
+    # `await request.file('avatar').store('avatars')` in async code, written without blocking the loop
+    teach(UploadedFile, "store", _storeOn, _storeOnAsync)
+    teach(UploadedFile, "storeAs", _storeAsOn, _storeAsOnAsync)
+    teach(UploadedFile, "storePublicly", _storePubliclyOn, _storePubliclyOnAsync)
+    teach(UploadedFile, "storePubliclyAs", _storePubliclyAsOn, _storePubliclyAsOnAsync)
 
 
 def defaultConfig() -> dict[str, Any]:

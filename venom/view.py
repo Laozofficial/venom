@@ -19,6 +19,7 @@ from fang import Fang as FangFactory
 from fang import View as FangView
 
 from venom.support.config import config
+from venom.support.awaitable import syncCode
 
 Fang = FangFactory()
 Fang.environment = lambda: str(config("app.env", "production"))
@@ -133,7 +134,9 @@ class View:
         return this
 
     def render(this) -> str:
-        return this.inner.render()
+        # A template is sync code: `auth().user()` inside it answers in place, in async actions too
+        with syncCode():
+            return this.inner.render()
 
     def toResponse(this, status: int = 200, headers: dict[str, str] | None = None) -> HTMLResponse:
         if View.recorded is not None:

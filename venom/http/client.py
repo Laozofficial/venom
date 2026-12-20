@@ -11,8 +11,8 @@
 
 Async code awaits the same calls with Async on the verb, sent on httpx.AsyncClient:
 
-    response = await Http.withToken(token).timeout(5).getAsync(url)
-    results = await Http.poolAsync(lambda pool: [pool.as_('first').get(a), pool.as_('second').get(b)])
+    response = await Http.withToken(token).timeout(5).get(url)
+    results = await Http.pool(lambda pool: [pool.as_('first').get(a), pool.as_('second').get(b)])
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ import urllib.parse
 import urllib.request
 import uuid
 from typing import Any, Callable, Iterable
+from venom.support.awaitable import awaitable
 
 
 class RequestException(RuntimeError):
@@ -343,6 +344,7 @@ class Response:
         return this
 
 
+@awaitable
 class PendingRequest:
     """Every option Http.<option>() sets, then the verb that sends it."""
 
@@ -629,28 +631,28 @@ class PendingRequest:
 
     # Async verbs: the same request, retries, middleware, fakes and recording, sent on httpx.AsyncClient.
 
-    async def getAsync(this, url: str, query: dict[str, Any] | str | None = None) -> Response:
-        return await this.sendAsync("GET", url, {"query": query} if query is not None else {})
+    async def _getAsync(this, url: str, query: dict[str, Any] | str | None = None) -> Response:
+        return await this._sendAsync("GET", url, {"query": query} if query is not None else {})
 
-    async def headAsync(this, url: str, query: dict[str, Any] | str | None = None) -> Response:
-        return await this.sendAsync("HEAD", url, {"query": query} if query is not None else {})
+    async def _headAsync(this, url: str, query: dict[str, Any] | str | None = None) -> Response:
+        return await this._sendAsync("HEAD", url, {"query": query} if query is not None else {})
 
-    async def postAsync(this, url: str, data: Any = None) -> Response:
-        return await this.sendAsync("POST", url, {this.bodyFormat: data} if data is not None else {})
+    async def _postAsync(this, url: str, data: Any = None) -> Response:
+        return await this._sendAsync("POST", url, {this.bodyFormat: data} if data is not None else {})
 
-    async def patchAsync(this, url: str, data: Any = None) -> Response:
-        return await this.sendAsync("PATCH", url, {this.bodyFormat: data} if data is not None else {})
+    async def _patchAsync(this, url: str, data: Any = None) -> Response:
+        return await this._sendAsync("PATCH", url, {this.bodyFormat: data} if data is not None else {})
 
-    async def putAsync(this, url: str, data: Any = None) -> Response:
-        return await this.sendAsync("PUT", url, {this.bodyFormat: data} if data is not None else {})
+    async def _putAsync(this, url: str, data: Any = None) -> Response:
+        return await this._sendAsync("PUT", url, {this.bodyFormat: data} if data is not None else {})
 
-    async def deleteAsync(this, url: str, data: Any = None) -> Response:
-        return await this.sendAsync("DELETE", url, {this.bodyFormat: data} if data is not None else {})
+    async def _deleteAsync(this, url: str, data: Any = None) -> Response:
+        return await this._sendAsync("DELETE", url, {this.bodyFormat: data} if data is not None else {})
 
-    async def optionsAsync(this, url: str, data: Any = None) -> Response:
-        return await this.sendAsync("OPTIONS", url, {this.bodyFormat: data} if data is not None else {})
+    async def _optionsAsync(this, url: str, data: Any = None) -> Response:
+        return await this._sendAsync("OPTIONS", url, {this.bodyFormat: data} if data is not None else {})
 
-    async def sendAsync(this, method: str, url: str, options: dict[str, Any] | None = None) -> Response:
+    async def _sendAsync(this, method: str, url: str, options: dict[str, Any] | None = None) -> Response:
         import asyncio
 
         request = this._buildRequest(method, url, dict(options or {}))
@@ -668,7 +670,7 @@ class PendingRequest:
             if waitFor:
                 await asyncio.sleep(waitFor)
 
-    # Retrying: one set of rules for send and sendAsync. Each returns how many seconds to wait before
+    # Retrying: one set of rules for send and send. Each returns how many seconds to wait before
     # the next attempt, None when the response is final, or raises when the request has failed for good.
 
     def _retryAfterConnectionError(this, attempt: int, error: ConnectionException) -> float:
@@ -777,7 +779,7 @@ class PendingRequest:
                 result = callback(finalRequest, this.optionsMap)
                 if inspect.isawaitable(result):
                     await result
-            return await this.factory.performAsync(this, finalRequest)
+            return await this.factory._performAsync(this, finalRequest)
 
         def layered(nextHandler: Callable[[Request], Any], layer: Callable) -> Callable[[Request], Any]:
             asyncForm = getattr(layer, "asyncLayer", None)
@@ -804,8 +806,8 @@ class PendingRequest:
     def pool(this, callback: Callable[["Pool"], Any]) -> dict[Any, Response]:
         return this.factory.pool(callback)
 
-    async def poolAsync(this, callback: Callable[["Pool"], Any]) -> dict[Any, Response]:
-        return await this.factory.poolAsync(callback)
+    async def _poolAsync(this, callback: Callable[["Pool"], Any]) -> dict[Any, Response]:
+        return await this.factory._poolAsync(callback)
 
     def __getattr__(this, name: str) -> Any:
         macro = this.factory.macros.get(name)
@@ -845,7 +847,7 @@ class _RecordingRequest:
 
     def __getattr__(this, name: str) -> Any:
         target = getattr(this.pending, name)
-        verb = name.removesuffix("Async")
+        verb = name
         if verb in {"get", "head", "post", "patch", "put", "delete", "options", "send"}:
             def record(*args: Any, **kwargs: Any) -> "_RecordingRequest":
                 this.call = (verb, args, kwargs)
@@ -870,7 +872,7 @@ class _RecordingRequest:
         if this.call is None:
             raise HttpClientException("A pooled request was configured but never sent.")
         name, args, kwargs = this.call
-        return await getattr(this.pending, name + "Async")(*args, **kwargs)
+        return await getattr(this.pending, "_" + name + "Async")(*args, **kwargs)
 
 
 class ResponseSequence:
@@ -914,6 +916,7 @@ class ResponseSequence:
         return this.responses.pop(0)
 
 
+@awaitable
 class Factory:
     """What the Http facade talks to: builds PendingRequests, performs them, fakes and records them."""
 
@@ -966,7 +969,7 @@ class Factory:
             if this.recording:
                 this.recorded.append((request, response))
 
-    async def performAsync(this, pending: PendingRequest, request: Request) -> Response:
+    async def _performAsync(this, pending: PendingRequest, request: Request) -> Response:
         """perform() for async code: the same fakes and recording, then httpx.AsyncClient for the wire.
         A sync transport set on the factory still works: it runs on a worker thread."""
         from venom.support.asynchronous import runSync
@@ -1012,7 +1015,7 @@ class Factory:
                     results[key] = error
         return results
 
-    async def poolAsync(this, callback: Callable[[Pool], Any]) -> dict[Any, Response]:
+    async def _poolAsync(this, callback: Callable[[Pool], Any]) -> dict[Any, Response]:
         """Http.pool for async code: every request is sent at the same time on the event loop."""
         import asyncio
 
@@ -1343,6 +1346,7 @@ def _headersFrom(message: Any) -> dict[str, str]:
     return headers
 
 
+@awaitable
 class HttpFacade:
     """Http.get(...) and friends. Every PendingRequest option is reachable here too: Http.withToken(...).get(...)."""
 
@@ -1438,8 +1442,8 @@ class HttpFacade:
         return cls.factory.pool(callback)
 
     @classmethod
-    async def poolAsync(cls, callback: Callable[[Pool], Any]) -> dict[Any, Response]:
-        return await cls.factory.poolAsync(callback)
+    async def _poolAsync(cls, callback: Callable[[Pool], Any]) -> dict[Any, Response]:
+        return await cls.factory._poolAsync(callback)
 
     @classmethod
     def disableSleep(cls) -> None:
@@ -1467,7 +1471,7 @@ for _name in ("baseUrl", "withHeaders", "withHeader", "replaceHeaders", "without
               "withoutRedirecting", "maxRedirects", "sinkTo", "throw_", "throwIf", "throwUnless", "beforeSending", "withMiddleware",
               "withRequestMiddleware", "withResponseMiddleware", "async_", "stub", "when", "unless",
               "get", "head", "post", "patch", "put", "delete", "options", "send",
-              "getAsync", "headAsync", "postAsync", "patchAsync", "putAsync", "deleteAsync", "optionsAsync", "sendAsync"):
+              "_getAsync", "_headAsync", "_postAsync", "_patchAsync", "_putAsync", "_deleteAsync", "_optionsAsync", "_sendAsync"):
     setattr(HttpFacade, _name, _forward(_name))
 
 Http = HttpFacade

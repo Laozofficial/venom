@@ -22,9 +22,9 @@ assertions tests use.
 
 Async code pushes without blocking the event loop:
 
-    await ProcessPodcast.dispatchAsync(podcast)                 # or: await dispatchAsync(ProcessPodcast(podcast))
-    await ProcessPodcast.dispatch(podcast).onQueue('audio').dispatchAsync()
-    await Queue.pushAsync(job); await Bus.dispatchAsync(job)
+    await ProcessPodcast.dispatch(podcast)                 # or: await dispatch(ProcessPodcast(podcast))
+    await ProcessPodcast.dispatch(podcast).onQueue('audio').dispatch()
+    await Queue.push(job); await Bus.dispatch(job)
 
 Redis is pushed to through redis.asyncio; the other connections push on a worker thread. A job's
 handle() may be `async def`: the worker runs it to the end like any other job.
@@ -46,7 +46,8 @@ import uuid as uuidLibrary
 from typing import Any, Callable
 
 from venom.contracts import ShouldBeEncrypted, ShouldBeUnique, ShouldBeUniqueUntilProcessing, ShouldQueue
-from venom.support.asynchronous import runAsync, runSync
+from venom.support.asynchronous import isAsync, runAsync, runSync
+from venom.support.awaitable import awaitable, awaitableFunction, inAsyncCode, recordMissedAwait, syncCode
 
 
 def _now() -> int:
@@ -194,6 +195,7 @@ class InteractsWithQueue:
         return state
 
 
+@awaitable
 class PendingDispatch:
     """`ProcessPodcast.dispatch(podcast).onQueue('audio')`: the job goes onto the queue once the
     statement is done with it, as in Laravel, so every chained option is still applied."""
@@ -202,6 +204,8 @@ class PendingDispatch:
         this.job = job
         this._dispatched = False
         this._afterResponse = False
+        # Made in async code, it is sent by awaiting it; dropping it there is a forgotten await
+        this._inAsyncCode = inAsyncCode()
 
     def onConnection(this, connection: str | None) -> "PendingDispatch":
         this.job.onConnection(connection)
@@ -252,22 +256,41 @@ class PendingDispatch:
 
     now = dispatch
 
-    async def dispatchAsync(this) -> Any:
+    async def _dispatchAsync(this) -> Any:
         """Send it from async code, without blocking the event loop."""
         if this._dispatched:
             return None
         this._dispatched = True
-        return await Bus.dispatcher.dispatchAsync(this.job)
+        return await Bus.dispatcher._dispatchAsync(this.job)
 
     def __await__(this):
-        """`await ProcessPodcast.dispatchAsync(podcast).onQueue('audio')`: awaiting sends it."""
-        return this.dispatchAsync().__await__()
+        """`await ProcessPodcast.dispatch(podcast).onQueue('audio')` in async code: awaiting sends it."""
+        return this._dispatchAsync().__await__()
 
     def __del__(this) -> None:
-        if not this._dispatched:
-            this.dispatch()
+        if this._dispatched:
+            return
+        if this._inAsyncCode:
+            recordMissedAwait(f"{type(this.job).__name__}.dispatch")
+            return
+        this.dispatch()
 
 
+class SkippedDispatch:
+    """What dispatchIf gives back when the condition says no: options can still be chained
+    (`.onQueue('audio')`), and awaiting it sends nothing. The job is never built."""
+
+    def __getattr__(this, name: str) -> Any:
+        return lambda *args, **kwargs: this
+
+    def __await__(this):
+        return this._nothing().__await__()
+
+    async def _nothing(this) -> None:
+        return None
+
+
+@awaitable
 class Job(Queueable, InteractsWithQueue, ShouldQueue):
     """A queued job. Subclass, add __init__ and handle(). Add failed(exception) to hear about failure."""
 
@@ -276,8 +299,8 @@ class Job(Queueable, InteractsWithQueue, ShouldQueue):
         return PendingDispatch(cls(*args, **kwargs))
 
     @classmethod
-    def dispatchAsync(cls, *args: Any, **kwargs: Any) -> PendingDispatch:
-        """For async code: `await ProcessPodcast.dispatchAsync(podcast)`, options may be chained before the await."""
+    def _dispatchAsync(cls, *args: Any, **kwargs: Any) -> PendingDispatch:
+        """For async code: `await ProcessPodcast.dispatch(podcast)`, options may be chained before the await."""
         return PendingDispatch(cls(*args, **kwargs))
 
     @classmethod
@@ -289,8 +312,22 @@ class Job(Queueable, InteractsWithQueue, ShouldQueue):
         return None if condition else PendingDispatch(cls(*args, **kwargs))
 
     @classmethod
+    def _dispatchIfAsync(cls, condition: Any, *args: Any, **kwargs: Any) -> "PendingDispatch | SkippedDispatch":
+        """`await ProcessPodcast.dispatchIf(podcast.ready, podcast)`: awaiting sends it when condition holds."""
+        return PendingDispatch(cls(*args, **kwargs)) if condition else SkippedDispatch()
+
+    @classmethod
+    def _dispatchUnlessAsync(cls, condition: Any, *args: Any, **kwargs: Any) -> "PendingDispatch | SkippedDispatch":
+        return SkippedDispatch() if condition else PendingDispatch(cls(*args, **kwargs))
+
+    @classmethod
     def dispatchSync(cls, *args: Any, **kwargs: Any) -> Any:
         return Bus.dispatcher.dispatchSync(cls(*args, **kwargs))
+
+    @classmethod
+    async def _dispatchSyncAsync(cls, *args: Any, **kwargs: Any) -> Any:
+        """Run the job now, in this process, from async code: an async handle() is awaited."""
+        return await Bus.dispatcher._dispatchSyncAsync(cls(*args, **kwargs))
 
     @classmethod
     def dispatchAfterResponse(cls, *args: Any, **kwargs: Any) -> Any:
@@ -304,6 +341,7 @@ class Job(Queueable, InteractsWithQueue, ShouldQueue):
         raise NotImplementedError(f"{_classPath(this)} needs a handle() method.")
 
 
+@awaitable
 class PendingChain:
     def __init__(this, first: Any, rest: list[Any]) -> None:
         this.first = first
@@ -338,6 +376,8 @@ class PendingChain:
             first.delay(this.delayValue)
         if this.catchCallbacks:
             first.__dict__["chainCatchCallbacks"] = list(this.catchCallbacks)
+        # A pending dispatch: `await Bus.chain([...]).dispatch()` in async code sends the first job,
+        # which carries the rest
         return PendingDispatch(first)
 
 
@@ -556,6 +596,7 @@ class QueuedJob:
 # Connections ---------------------------------------------------------------------------------------------
 
 
+@awaitable
 class QueueConnection:
     """What every driver provides. Laravel calls these Queue implementations."""
 
@@ -596,28 +637,28 @@ class QueueConnection:
     # Async: the payload is built as above; only handing it to the queue is awaited. A connection
     # without an async client (database, SQS, your own) pushes on a worker thread.
 
-    async def pushAsync(this, job: Any, data: Any = None, queue: str | None = None) -> Any:
+    async def _pushAsync(this, job: Any, data: Any = None, queue: str | None = None) -> Any:
         payload = createPayload(job, this.queueName(queue))
-        return await this.pushRawAsync(json.dumps(payload), this.queueName(queue), {"job": job})
+        return await this._pushRawAsync(json.dumps(payload), this.queueName(queue), {"job": job})
 
-    async def pushOnAsync(this, queue: str | None, job: Any, data: Any = None) -> Any:
-        return await this.pushAsync(job, data, queue)
+    async def _pushOnAsync(this, queue: str | None, job: Any, data: Any = None) -> Any:
+        return await this._pushAsync(job, data, queue)
 
-    async def laterAsync(this, delay: Any, job: Any, data: Any = None, queue: str | None = None) -> Any:
+    async def _laterAsync(this, delay: Any, job: Any, data: Any = None, queue: str | None = None) -> Any:
         payload = createPayload(job, this.queueName(queue))
-        return await this.laterRawAsync(_delaySeconds(delay), json.dumps(payload), this.queueName(queue), {"job": job})
+        return await this._laterRawAsync(_delaySeconds(delay), json.dumps(payload), this.queueName(queue), {"job": job})
 
-    async def laterOnAsync(this, queue: str | None, delay: Any, job: Any, data: Any = None) -> Any:
-        return await this.laterAsync(delay, job, data, queue)
+    async def _laterOnAsync(this, queue: str | None, delay: Any, job: Any, data: Any = None) -> Any:
+        return await this._laterAsync(delay, job, data, queue)
 
-    async def bulkAsync(this, jobs: list[Any], data: Any = None, queue: str | None = None) -> None:
+    async def _bulkAsync(this, jobs: list[Any], data: Any = None, queue: str | None = None) -> None:
         for job in jobs:
-            await this.pushAsync(job, data, queue)
+            await this._pushAsync(job, data, queue)
 
-    async def pushRawAsync(this, payload: str, queue: str, options: dict[str, Any] | None = None) -> Any:
+    async def _pushRawAsync(this, payload: str, queue: str, options: dict[str, Any] | None = None) -> Any:
         return await runSync(this.pushRaw, payload, queue, options)
 
-    async def laterRawAsync(this, delaySeconds: int, payload: str, queue: str, options: dict[str, Any] | None = None) -> Any:
+    async def _laterRawAsync(this, delaySeconds: int, payload: str, queue: str, options: dict[str, Any] | None = None) -> Any:
         return await runSync(this.laterRaw, delaySeconds, payload, queue, options)
 
     def pushRaw(this, payload: str, queue: str, options: dict[str, Any] | None = None) -> Any:
@@ -642,6 +683,7 @@ class QueueConnection:
         raise NotImplementedError
 
 
+@awaitable
 class SyncQueue(QueueConnection):
     """Runs the job right away, in this process. A failure is recorded and raised again."""
 
@@ -653,12 +695,12 @@ class SyncQueue(QueueConnection):
             queued.instance.setJob(queued)
         return this._runNow(queued)
 
-    async def pushAsync(this, job: Any, data: Any = None, queue: str | None = None) -> Any:
+    async def _pushAsync(this, job: Any, data: Any = None, queue: str | None = None) -> Any:
         """The job runs now, as with push(), on a worker thread (where an async handle() can run too)."""
         return await runSync(this.push, job, data, queue)
 
-    async def laterAsync(this, delay: Any, job: Any, data: Any = None, queue: str | None = None) -> Any:
-        return await this.pushAsync(job, data, queue)
+    async def _laterAsync(this, delay: Any, job: Any, data: Any = None, queue: str | None = None) -> Any:
+        return await this._pushAsync(job, data, queue)
 
     def _runNow(this, queued: QueuedJob) -> int:
         """A job that raises here has failed: there is no later attempt on the sync connection."""
@@ -789,6 +831,7 @@ class DatabaseQueue(QueueConnection):
         this.release(queue, job, delaySeconds)
 
 
+@awaitable
 class RedisQueue(QueueConnection):
     """Lists for ready jobs, sorted sets for delayed and reserved ones, as Laravel lays them out."""
 
@@ -823,17 +866,17 @@ class RedisQueue(QueueConnection):
         makeAsync = getattr(this.client, "asyncClient", None)
         return makeAsync() if makeAsync is not None else None
 
-    async def pushRawAsync(this, payload: str, queue: str, options: dict[str, Any] | None = None) -> Any:
+    async def _pushRawAsync(this, payload: str, queue: str, options: dict[str, Any] | None = None) -> Any:
         redis = this._asyncRedis()
         if redis is None:
-            return await super().pushRawAsync(payload, queue, options)
+            return await super()._pushRawAsync(payload, queue, options)
         await redis.command(*this._pushCommand(payload, queue))
         return json.loads(payload).get("uuid")
 
-    async def laterRawAsync(this, delaySeconds: int, payload: str, queue: str, options: dict[str, Any] | None = None) -> Any:
+    async def _laterRawAsync(this, delaySeconds: int, payload: str, queue: str, options: dict[str, Any] | None = None) -> Any:
         redis = this._asyncRedis()
         if redis is None:
-            return await super().laterRawAsync(delaySeconds, payload, queue, options)
+            return await super()._laterRawAsync(delaySeconds, payload, queue, options)
         await redis.command(*this._laterCommand(delaySeconds, payload, queue))
         return json.loads(payload).get("uuid")
 
@@ -846,6 +889,25 @@ class RedisQueue(QueueConnection):
         key = this.key(queue)
         total = this.size(queue)
         this.client.command("DEL", key, key + ":delayed", key + ":reserved", key + ":notify")
+        return total
+
+    async def _sizeAsync(this, queue: str | None = None) -> int:
+        redis = this._asyncRedis()
+        if redis is None:
+            return await runSync(this.size, queue)
+        key = this.key(queue)
+        total = 0
+        for command, target in (("LLEN", key), ("ZCARD", key + ":delayed"), ("ZCARD", key + ":reserved")):
+            total += int(await redis.command(command, target) or 0)
+        return total
+
+    async def _clearAsync(this, queue: str | None = None) -> int:
+        redis = this._asyncRedis()
+        if redis is None:
+            return await runSync(this.clear, queue)
+        key = this.key(queue)
+        total = await this._sizeAsync(queue)
+        await redis.command("DEL", key, key + ":delayed", key + ":reserved", key + ":notify")
         return total
 
     def _migrate(this, source: str, target: str) -> None:
@@ -1296,13 +1358,17 @@ def uniqueLockKey(job: Any) -> str:
 
 
 async def _connectionCall(connection: Any, method: str, *args: Any) -> Any:
-    """connection.<method>Async(*args), or for a connection of your own without it, the sync method on a worker thread."""
-    asyncMethod = getattr(connection, method + "Async", None)
+    """connection._<method>Async(*args), or for a connection of your own without it, the sync method on a worker thread."""
+    asyncMethod = getattr(connection, "_" + method + "Async", None)
     if asyncMethod is not None:
         return await asyncMethod(*args)
-    return await runSync(getattr(connection, method), *args)
+    plain = getattr(connection, method)
+    if isAsync(plain):                        # one of your own written as `async def`
+        return await plain(*args)
+    return await runSync(plain, *args)
 
 
+@awaitable
 class BusDispatcher:
     """Bus.dispatch(job): sync or onto the queue, after the transaction commits when asked."""
 
@@ -1323,23 +1389,28 @@ class BusDispatcher:
             return this.dispatchToQueue(job)
         return this.dispatchNow(job)
 
-    async def dispatchAsync(this, job: Any) -> Any:
+    async def _dispatchAsync(this, job: Any) -> Any:
         """dispatch() for async code: the same rules (fakes, after response, unique, queue or now),
         and nothing blocks the event loop."""
         if this._fake is not None and this._fake.shouldFake(job):
             return this._fake.recordDispatched(job)
         if job.__dict__.pop("_afterResponse", False):
             return this.dispatchAfterResponse(job)
-        if isinstance(job, ShouldBeUnique) and not await this._uniqueLock(job).getAsync():
+        if isinstance(job, ShouldBeUnique) and not await this._uniqueLock(job)._getAsync():
             return None
         if isinstance(job, ShouldQueue) or isinstance(job, Queueable):
-            return await this.dispatchToQueueAsync(job)
+            return await this._dispatchToQueueAsync(job)
         return await runSync(this.dispatchNow, job)
 
     def dispatchSync(this, job: Any) -> Any:
         if this._fake is not None and this._fake.shouldFake(job):
             return this._fake.recordDispatchedSync(job)
         return this.dispatchNow(job)
+
+    async def _dispatchSyncAsync(this, job: Any) -> Any:
+        if this._fake is not None and this._fake.shouldFake(job):
+            return this._fake.recordDispatchedSync(job)
+        return await this._dispatchNowAsync(job)
 
     def _acquireUniqueLock(this, job: Any) -> bool:
         return bool(this._uniqueLock(job).get())
@@ -1354,6 +1425,11 @@ class BusDispatcher:
         connection.push(job)
         return None
 
+    async def _dispatchNowAsync(this, job: Any) -> Any:
+        connection = SyncQueue({"driver": "sync"}, "sync")
+        await connection._pushAsync(job)
+        return None
+
     def dispatchToQueue(this, job: Any) -> Any:
         placement = this._placement(job)
         if placement is None:
@@ -1363,7 +1439,7 @@ class BusDispatcher:
             return connection.later(delay, job, None, queue)
         return connection.push(job, None, queue)
 
-    async def dispatchToQueueAsync(this, job: Any) -> Any:
+    async def _dispatchToQueueAsync(this, job: Any) -> Any:
         placement = this._placement(job)
         if placement is None:
             return None
@@ -1414,6 +1490,9 @@ class BusDispatcher:
         from venom.queue.batching import batchRepository
 
         return batchRepository().find(batchId)
+
+    async def _findBatchAsync(this, batchId: str) -> Any:
+        return await runSync(this.findBatch, batchId)
 
     def hasCommandHandler(this, job: Any) -> bool:
         return hasattr(job, "handle")
@@ -1514,6 +1593,7 @@ class BusFake:
         assert any(not item.chained for item in this.dispatched(job, callback)), f"The expected [{_wantedName(job)}] job was not dispatched without a chain."
 
 
+@awaitable
 class BusFacade:
     dispatcher: BusDispatcher
 
@@ -1522,16 +1602,28 @@ class BusFacade:
         return cls.dispatcher.dispatch(job)
 
     @classmethod
-    async def dispatchAsync(cls, job: Any) -> Any:
-        return await cls.dispatcher.dispatchAsync(job)
+    async def _dispatchAsync(cls, job: Any) -> Any:
+        return await cls.dispatcher._dispatchAsync(job)
 
     @classmethod
     def dispatchSync(cls, job: Any) -> Any:
         return cls.dispatcher.dispatchSync(job)
 
     @classmethod
+    async def _dispatchSyncAsync(cls, job: Any) -> Any:
+        return await cls.dispatcher._dispatchSyncAsync(job)
+
+    @classmethod
     def dispatchNow(cls, job: Any) -> Any:
         return cls.dispatcher.dispatchNow(job)
+
+    @classmethod
+    async def _dispatchNowAsync(cls, job: Any) -> Any:
+        return await cls.dispatcher._dispatchNowAsync(job)
+
+    @classmethod
+    async def _dispatchToQueueAsync(cls, job: Any) -> Any:
+        return await cls.dispatcher._dispatchToQueueAsync(job)
 
     @classmethod
     def dispatchToQueue(cls, job: Any) -> Any:
@@ -1552,6 +1644,10 @@ class BusFacade:
     @classmethod
     def findBatch(cls, batchId: str) -> Any:
         return cls.dispatcher.findBatch(batchId)
+
+    @classmethod
+    async def _findBatchAsync(cls, batchId: str) -> Any:
+        return await cls.dispatcher._findBatchAsync(batchId)
 
     @classmethod
     def fake(cls, only: list[Any] | None = None) -> BusFake:
@@ -1809,6 +1905,7 @@ class QueueManager:
             pass
 
 
+@awaitable
 class QueueFake(QueueConnection):
     """Queue.fake(): every push is recorded instead of sent."""
 
@@ -1834,21 +1931,25 @@ class QueueFake(QueueConnection):
         this.jobs.append({"job": job, "queue": queue or getattr(job, "queue", None) or "default", "delay": delay, "connection": getattr(job, "connection", None)})
         return len(this.jobs)
 
-    async def pushAsync(this, job: Any, data: Any = None, queue: str | None = None) -> Any:
+    async def _pushAsync(this, job: Any, data: Any = None, queue: str | None = None) -> Any:
         if not this.shouldFake(job):
             return await _connectionCall(this.manager.resolve(this.manager.getDefaultDriver()), "push", job, data, queue)
-        return this.push(job, data, queue)
+        with syncCode():  # the store answers in place
+            return this.push(job, data, queue)
 
-    async def laterAsync(this, delay: Any, job: Any, data: Any = None, queue: str | None = None) -> Any:
+    async def _laterAsync(this, delay: Any, job: Any, data: Any = None, queue: str | None = None) -> Any:
         if not this.shouldFake(job):
             return await _connectionCall(this.manager.resolve(this.manager.getDefaultDriver()), "later", delay, job, data, queue)
-        return this.later(delay, job, data, queue)
+        with syncCode():  # the store answers in place
+            return this.later(delay, job, data, queue)
 
-    async def pushRawAsync(this, payload: str, queue: str, options: dict[str, Any] | None = None) -> Any:
-        return this.pushRaw(payload, queue, options)
+    async def _pushRawAsync(this, payload: str, queue: str, options: dict[str, Any] | None = None) -> Any:
+        with syncCode():  # the store answers in place
+            return this.pushRaw(payload, queue, options)
 
-    async def laterRawAsync(this, delaySeconds: int, payload: str, queue: str, options: dict[str, Any] | None = None) -> Any:
-        return this.laterRaw(delaySeconds, payload, queue, options)
+    async def _laterRawAsync(this, delaySeconds: int, payload: str, queue: str, options: dict[str, Any] | None = None) -> Any:
+        with syncCode():  # the store answers in place
+            return this.laterRaw(delaySeconds, payload, queue, options)
 
     def pushRaw(this, payload: str, queue: str, options: dict[str, Any] | None = None) -> Any:
         this.jobs.append({"job": payload, "queue": queue, "delay": None, "connection": None})
@@ -1934,6 +2035,7 @@ def _callWithQueue(callback: Callable, entry: dict[str, Any]) -> bool:
     return bool(callback(entry["job"]))
 
 
+@awaitable
 class QueueFacade:
     manager = QueueManager()
 
@@ -1962,23 +2064,23 @@ class QueueFacade:
         cls.manager.connection().bulk(jobs, data, queue)
 
     @classmethod
-    async def pushAsync(cls, job: Any, data: Any = None, queue: str | None = None) -> Any:
+    async def _pushAsync(cls, job: Any, data: Any = None, queue: str | None = None) -> Any:
         return await _connectionCall(cls.manager.connection(), "push", job, data, queue)
 
     @classmethod
-    async def pushOnAsync(cls, queue: str | None, job: Any, data: Any = None) -> Any:
+    async def _pushOnAsync(cls, queue: str | None, job: Any, data: Any = None) -> Any:
         return await _connectionCall(cls.manager.connection(), "push", job, data, queue)
 
     @classmethod
-    async def laterAsync(cls, delay: Any, job: Any, data: Any = None, queue: str | None = None) -> Any:
+    async def _laterAsync(cls, delay: Any, job: Any, data: Any = None, queue: str | None = None) -> Any:
         return await _connectionCall(cls.manager.connection(), "later", delay, job, data, queue)
 
     @classmethod
-    async def laterOnAsync(cls, queue: str | None, delay: Any, job: Any, data: Any = None) -> Any:
+    async def _laterOnAsync(cls, queue: str | None, delay: Any, job: Any, data: Any = None) -> Any:
         return await _connectionCall(cls.manager.connection(), "later", delay, job, data, queue)
 
     @classmethod
-    async def bulkAsync(cls, jobs: list[Any], data: Any = None, queue: str | None = None) -> None:
+    async def _bulkAsync(cls, jobs: list[Any], data: Any = None, queue: str | None = None) -> None:
         for job in jobs:
             await _connectionCall(cls.manager.connection(), "push", job, data, queue)
 
@@ -1989,6 +2091,18 @@ class QueueFacade:
     @classmethod
     def size(cls, queue: str | None = None) -> int:
         return cls.manager.connection().size(queue)
+
+    @classmethod
+    async def _sizeAsync(cls, queue: str | None = None) -> int:
+        return await _connectionCall(cls.manager.connection(), "size", queue)
+
+    @classmethod
+    def clear(cls, queue: str | None = None) -> int:
+        return cls.manager.connection().clear(queue)
+
+    @classmethod
+    async def _clearAsync(cls, queue: str | None = None) -> int:
+        return await _connectionCall(cls.manager.connection(), "clear", queue)
 
     @classmethod
     def extend(cls, driver: str, creator: Callable[[dict[str, Any], str], QueueConnection]) -> None:
@@ -2088,20 +2202,20 @@ Bus = BusFacade
 
 
 def dispatch(job: Any) -> PendingDispatch:
-    """dispatch(ProcessPodcast(podcast)).onQueue('audio'), or dispatch(a_function) for a closure job."""
+    """dispatch(ProcessPodcast(podcast)).onQueue('audio'), or dispatch(a_function) for a closure job.
+    In async code, await it: `await dispatch(ProcessPodcast(podcast)).onQueue('audio')`."""
     if not isinstance(job, Queueable):
         job = CallQueuedClosure(job)
     return PendingDispatch(job)
 
 
-async def dispatchAsync(job: Any) -> Any:
-    """`await dispatchAsync(ProcessPodcast(podcast))`, or a module-level function for a closure job."""
-    if not isinstance(job, Queueable):
-        job = CallQueuedClosure(job)
-    return await Bus.dispatchAsync(job)
+async def _dispatchSyncAsync(job: Any) -> Any:
+    return await Bus._dispatchSyncAsync(job)
 
 
+@awaitableFunction(_dispatchSyncAsync)
 def dispatchSync(job: Any) -> Any:
+    """Run the job now. In async code, `await dispatchSync(ProcessPodcast(podcast))`: an async handle() is awaited."""
     return Bus.dispatchSync(job)
 
 
@@ -2168,5 +2282,5 @@ def bootQueue(app: Any) -> QueueManager:
 __all__ = ["Bus", "BusDispatcher", "BusFake", "CallQueuedClosure", "CallQueuedListener", "DatabaseFailedJobProvider", "DatabaseQueue",
            "FailedJobProvider", "InteractsWithQueue", "Job", "MaxAttemptsExceededException", "MemoryFailedJobProvider", "NullQueue",
            "PendingChain", "PendingDispatch", "Queue", "QueueConnection", "QueueFake", "QueueManager", "Queueable", "QueuedJob",
-           "QueueBusy", "RedisQueue", "SendQueuedMailable", "SyncQueue", "Worker", "WorkerOptions", "bootQueue", "createPayload", "defaultConfig",
-           "dispatch", "dispatchAsync", "dispatchSync", "isDownForMaintenance", "queueListener", "serializeJob", "uniqueLockKey", "unserializeJob"]
+           "QueueBusy", "RedisQueue", "SendQueuedMailable", "SkippedDispatch", "SyncQueue", "Worker", "WorkerOptions", "bootQueue", "createPayload", "defaultConfig",
+           "dispatch", "dispatchSync", "isDownForMaintenance", "queueListener", "serializeJob", "uniqueLockKey", "unserializeJob"]

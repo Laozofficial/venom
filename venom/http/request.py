@@ -9,12 +9,14 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qsl
+from venom.support.awaitable import awaitable
 
 
 if TYPE_CHECKING:
     from venom.auth.user_type import CurrentUser
 
 
+@awaitable
 class Request:
     def __init__(this, scope: dict, body: bytes = b"", routeParams: dict | None = None) -> None:
         this.scope = scope
@@ -231,6 +233,13 @@ class Request:
 
         return currentAuth().guard(guard).user()
 
+    async def _userAsync(this, guard: str | None = None) -> "CurrentUser | None":
+        if "user" in this.attributes:
+            return this.attributes["user"]
+        from venom.auth import currentAuth
+
+        return await currentAuth().guard(guard).user()
+
     def hasValidSignature(this, absolute: bool = True, ignoreQuery: list[str] | None = None) -> bool:
         """True when this URL came from URL.signedRoute and has not expired."""
         from venom.routing.url_generator import UrlGenerator
@@ -273,7 +282,7 @@ class Request:
             raise PrecognitionPassed()
         return Validator(this.all(), rules, messages, attributes).validate()
 
-    async def validateAsync(this, rules: dict[str, Any], messages: dict[str, str] | None = None,
+    async def _validateAsync(this, rules: dict[str, Any], messages: dict[str, str] | None = None,
                             attributes: dict[str, str] | None = None) -> dict[str, Any]:
         """validate() for an async action. Rules such as exists and unique query the database, so the
         check runs on a worker thread and the event loop stays free."""
@@ -281,7 +290,7 @@ class Request:
 
         return await runSync(this.validate, rules, messages, attributes)
 
-    async def validateWithBagAsync(this, errorBag: str, rules: dict[str, Any], messages: dict[str, str] | None = None,
+    async def _validateWithBagAsync(this, errorBag: str, rules: dict[str, Any], messages: dict[str, str] | None = None,
                                    attributes: dict[str, str] | None = None) -> dict[str, Any]:
         """validateWithBag() for an async action, on a worker thread."""
         from venom.support.asynchronous import runSync

@@ -1,4 +1,4 @@
-"""Async: `async def` controllers and middleware, and the Async methods. See /docs/0.x/async."""
+"""Async: `async def` controllers and middleware, where every call that does I/O is awaited. See /docs/0.x/async."""
 
 from venom import env
 

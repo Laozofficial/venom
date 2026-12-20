@@ -11,48 +11,49 @@ from venom.cache import ArrayStore, Cache, CacheManager, FileStore, NullStore, R
 from venom.cache.stores import LockTimeoutException
 from venom.support.asynchronous import AsyncNotInstalled
 from venom.support.redis import AsyncRedisConnection, RedisClient, RedisConnection, RedisManager
+from venom.support.asynchronous import runAsync
 
 
 async def exercise(store: Repository) -> dict:
-    await store.flushAsync()
+    await store.flush()
     out = {}
-    await store.putAsync("name", "Ada", 60)
-    out["get"] = await store.getAsync("name")
-    out["default"] = await store.getAsync("missing", "fallback")
-    out["callable_default"] = await store.getAsync("missing", lambda: "computed")
-    out["has"] = [await store.hasAsync("name"), await store.missingAsync("missing")]
-    await store.putAsync("expired", "x", dt.datetime.now() - dt.timedelta(seconds=5))
-    out["expired"] = await store.getAsync("expired")
-    out["add"] = [await store.addAsync("name", "Grace", 60), await store.addAsync("fresh", "yes", 60)]
+    await store.put("name", "Ada", 60)
+    out["get"] = await store.get("name")
+    out["default"] = await store.get("missing", "fallback")
+    out["callable_default"] = await store.get("missing", lambda: "computed")
+    out["has"] = [await store.has("name"), await store.missing("missing")]
+    await store.put("expired", "x", dt.datetime.now() - dt.timedelta(seconds=5))
+    out["expired"] = await store.get("expired")
+    out["add"] = [await store.add("name", "Grace", 60), await store.add("fresh", "yes", 60)]
 
     async def computed():
         return 40 + 2
 
-    out["remember"] = [await store.rememberAsync("calc", 60, computed), await store.rememberAsync("calc", 60, lambda: 0),
-                       await store.rememberForeverAsync("sync", lambda: "from a sync callback")]
-    await store.foreverAsync("pi", 3.14)
-    out["forever"] = await store.getAsync("pi")
-    await store.putAsync("count", 5, 60)
-    out["inc"] = [await store.incrementAsync("count"), await store.incrementAsync("count", 10), await store.decrementAsync("count", 3)]
-    out["pull"] = [await store.pullAsync("name"), await store.getAsync("name")]
-    await store.putAsync({"a": 1, "b": 2}, 60)
-    out["many"] = await store.manyAsync(["a", "b", "c"])
-    out["forget"] = [await store.forgetAsync("a"), await store.getAsync("a")]
-    await store.tags(["people", "authors"]).putAsync("john", "John", 60)
-    await store.tags(["people", "artists"]).putAsync("anne", "Anne", 60)
-    out["tagged"] = [await store.tags(["people", "authors"]).getAsync("john"), await store.tags(["people", "artists"]).getAsync("anne")]
-    await store.tags(["authors"]).flushAsync()
-    out["after_flush"] = [await store.tags(["people", "authors"]).getAsync("john"), await store.tags(["people", "artists"]).getAsync("anne")]
+    out["remember"] = [await store.remember("calc", 60, computed), await store.remember("calc", 60, lambda: 0),
+                       await store.rememberForever("sync", lambda: "from a sync callback")]
+    await store.forever("pi", 3.14)
+    out["forever"] = await store.get("pi")
+    await store.put("count", 5, 60)
+    out["inc"] = [await store.increment("count"), await store.increment("count", 10), await store.decrement("count", 3)]
+    out["pull"] = [await store.pull("name"), await store.get("name")]
+    await store.put({"a": 1, "b": 2}, 60)
+    out["many"] = await store.many(["a", "b", "c"])
+    out["forget"] = [await store.forget("a"), await store.get("a")]
+    await store.tags(["people", "authors"]).put("john", "John", 60)
+    await store.tags(["people", "artists"]).put("anne", "Anne", 60)
+    out["tagged"] = [await store.tags(["people", "authors"]).get("john"), await store.tags(["people", "artists"]).get("anne")]
+    await store.tags(["authors"]).flush()
+    out["after_flush"] = [await store.tags(["people", "authors"]).get("john"), await store.tags(["people", "artists"]).get("anne")]
     lock = store.lock("report", 10)
 
     async def ran():
         return "ran"
 
-    out["lock"] = [await lock.getAsync(), await store.lock("report", 10).getAsync(), await lock.releaseAsync(),
-                   await store.lock("report", 10).getAsync(ran)]
+    out["lock"] = [await lock.get(), await store.lock("report", 10).get(), await lock.release(),
+                   await store.lock("report", 10).get(ran)]
     async with store.lock("ctx", 5):
-        out["ctx"] = await store.lock("ctx", 5).getAsync()
-    out["ctx_after"] = await store.lock("ctx", 5).getAsync(lambda: "sync callback")
+        out["ctx"] = await store.lock("ctx", 5).get()
+    out["ctx_after"] = await store.lock("ctx", 5).get(lambda: "sync callback")
     return out
 
 
@@ -82,14 +83,14 @@ def test_the_file_store_runs_on_a_worker_thread(tmp_path):
         return original(key)
 
     store.get = recordingGet
-    checkExercise(asyncio.run(exercise(Repository(store, "file"))))
+    checkExercise(runAsync(lambda: exercise(Repository(store, "file"))))
     assert threads and threading.get_ident() not in threads
 
 
 def test_the_redis_store_uses_redis_asyncio(monkeypatch):
     server = installFakeRedis(monkeypatch)
     store = RedisStore({"prefix": "app_"}, RedisClient("127.0.0.1", 6399, password="secret", database=3))
-    checkExercise(asyncio.run(exercise(Repository(store, "redis"))))
+    checkExercise(runAsync(lambda: exercise(Repository(store, "redis"))))
     names = {str(command[0]).upper() for command in server.commands}
     assert {"GET", "SET", "EVAL", "TTL"} <= names
     assert all(key.startswith(b"app_") for key in server.values)
@@ -117,8 +118,8 @@ def test_a_redis_store_with_a_plain_client_falls_back_to_a_thread():
     store = Repository(RedisStore({}, PlainClient()), "redis")
 
     async def scenario():
-        await store.putAsync("a", 1, 60)
-        return [await store.getAsync("a"), await store.addAsync("a", 2, 60), await store.forgetAsync("a"), await store.getAsync("a")]
+        await store.put("a", 1, 60)
+        return [await store.get("a"), await store.add("a", 2, 60), await store.forget("a"), await store.get("a")]
 
     assert asyncio.run(scenario()) == [1, False, True, None]
 
@@ -127,7 +128,7 @@ def test_async_redis_without_the_package_names_it(monkeypatch):
     hidePackage(monkeypatch, "redis")
     store = Repository(RedisStore({}, RedisClient("127.0.0.1", 6399)), "redis")
     with pytest.raises(AsyncNotInstalled) as raised:
-        asyncio.run(store.getAsync("anything"))
+        runAsync(lambda: store.get("anything"))
     assert raised.value.package == "redis" and "venom install:async" in str(raised.value)
 
 
@@ -139,10 +140,10 @@ def test_cache_facade_forwards_async_calls_and_fires_events(monkeypatch):
     monkeypatch.setattr(Cache, "manager", manager)
 
     async def scenario():
-        await Cache.getAsync("nothing")
-        await Cache.putAsync("x", 1, 10)
-        found = await Cache.getAsync("x")
-        await Cache.forgetAsync("x")
+        await Cache.get("nothing")
+        await Cache.put("x", 1, 10)
+        found = await Cache.get("x")
+        await Cache.forget("x")
         return found
 
     assert asyncio.run(scenario()) == 1
@@ -150,7 +151,7 @@ def test_cache_facade_forwards_async_calls_and_fires_events(monkeypatch):
 
 
 def test_null_store_and_a_custom_store_without_async_methods():
-    assert asyncio.run(Repository(NullStore(), "null").rememberAsync("k", 60, lambda: "fresh")) == "fresh"
+    assert runAsync(lambda: Repository(NullStore(), "null").remember("k", 60, lambda: "fresh")) == "fresh"
 
     class Bare:
         """A store of your own that knows nothing about async."""
@@ -168,8 +169,8 @@ def test_null_store_and_a_custom_store_without_async_methods():
     repository = Repository(Bare(), "bare")
 
     async def scenario():
-        await repository.putAsync("k", "v", 60)
-        return await repository.getAsync("k")
+        await repository.put("k", "v", 60)
+        return await repository.get("k")
 
     assert asyncio.run(scenario()) == "v"
 
@@ -184,14 +185,14 @@ def test_block_async_waits_without_holding_the_loop():
         for _ in range(3):
             ticks.append("tick")
             await asyncio.sleep(0.01)
-        await holder.releaseAsync()
+        await holder.release()
 
     async def scenario():
         waiter = store.lock("busy", 10).betweenBlockedAttemptsSleepFor(5)
-        result, _ = await asyncio.gather(waiter.blockAsync(2, lambda: "got it"), releaseSoon())
-        await store.lock("taken", 10).getAsync()
+        result, _ = await asyncio.gather(waiter.block(2, lambda: "got it"), releaseSoon())
+        await store.lock("taken", 10).get()
         with pytest.raises(LockTimeoutException):
-            await store.lock("taken", 10).betweenBlockedAttemptsSleepFor(5).blockAsync(0.02)
+            await store.lock("taken", 10).betweenBlockedAttemptsSleepFor(5).block(0.02)
         return result
 
     assert asyncio.run(scenario()) == "got it" and len(ticks) == 3

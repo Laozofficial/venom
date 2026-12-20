@@ -27,7 +27,7 @@ class BlockingWatch:
             return
         milliseconds = round(seconds * 1000)
         message = (f"{this.label} held the event loop for {milliseconds} ms without awaiting. Every other "
-                   f"request waits meanwhile. Await the Async method (getAsync, sendAsync...) or move the "
+                   f"request waits meanwhile. Await the call that waits (`await User.find(1)`) or move the "
                    f"sync work to a thread with `await runSync(...)`.")
         try:
             from venom.log import Log

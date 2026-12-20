@@ -12,10 +12,12 @@ from typing import Any, Callable, Iterable
 
 from venom.mail.mailables import Address, Attachment, Content, Envelope, Headers, normalizeAttachments
 from venom.mail.message import Message, SentMessage
+from venom.support.awaitable import awaitable
 
 _RESERVED = {"mailer", "connection", "queue", "delay", "locale"}
 
 
+@awaitable
 class Mailable:
     # Class-level defaults a subclass may set instead of an envelope()
     subjectLine: str | None = None
@@ -249,11 +251,11 @@ class Mailable:
         target = mailer or Mail.mailer(this.mailerName())
         return target.send(this)
 
-    async def sendAsync(this, mailer: Any = None) -> SentMessage | None:
+    async def _sendAsync(this, mailer: Any = None) -> SentMessage | None:
         from venom.mail import Mail
 
         target = mailer or Mail.mailer(this.mailerName())
-        return await target.sendAsync(this)
+        return await target._sendAsync(this)
 
     def queue(this, mailer: Any = None) -> SentMessage | None:
         """Onto the queue, as a SendQueuedMailable job. Mail.fake() records it as queued."""
@@ -267,6 +269,19 @@ class Mailable:
 
         target = mailer or Mail.mailer(this.mailerName())
         return target.later(delay, this)
+
+    async def _queueAsync(this, mailer: Any = None) -> SentMessage | None:
+        """`await OrderShipped(order).queue()`: onto the queue without blocking the event loop."""
+        from venom.mail import Mail
+
+        target = mailer or Mail.mailer(this.mailerName())
+        return await target._queueAsync(this)
+
+    async def _laterAsync(this, delay: Any, mailer: Any = None) -> SentMessage | None:
+        from venom.mail import Mail
+
+        target = mailer or Mail.mailer(this.mailerName())
+        return await target._laterAsync(delay, this)
 
     def render(this) -> str:
         from venom.mail import Mail
