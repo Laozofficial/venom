@@ -148,3 +148,21 @@ async def forgotUser(request: ctx.Request):
     assert client.get("/whoami").json() == {"user": None}
     assert client.get("/profile").json()["data"] == {"name": "Ada", "guest": True}
     assert client.get("/forgot-user").status_code == 500
+
+
+def test_a_form_request_reads_its_validated_data_in_place_in_an_async_action(project):
+    extra = """
+
+class StoreNote(FormRequest):
+    def rules(this):
+        return {'title': 'required'}
+
+
+@Route.post('/notes')
+async def storeNote(request: StoreNote):
+    return {'title': request.validated('title'), 'all': request.validated(), 'safe': dict(request.safe())}
+"""
+    client = clientFor(project, extraRoutes="from venom import FormRequest\n" + extra)
+    response = client.post("/notes", json={"title": "Hello"})
+    assert response.status_code == 200, response.text
+    assert response.json() == {"title": "Hello", "all": {"title": "Hello"}, "safe": {"title": "Hello"}}

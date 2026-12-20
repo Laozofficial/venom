@@ -78,3 +78,23 @@ def test_check_async_is_a_registered_framework_command():
     from venom.console.commands.registry import FRAMEWORK_COMMANDS
 
     assert FRAMEWORK_COMMANDS["check:async"] == "venom.console.commands.check_async:CheckAsyncCommand"
+
+
+def test_plain_calls_that_share_a_name_with_an_awaited_one_are_left_alone():
+    source = '''
+async def handle(this, request, next):
+    context().set("team", team)
+    data = Http.get(url).throw().json()
+    expression = DB.raw("count(*) as total")
+    title = request.validated("title")
+    request.session().invalidate()                 # 7: not awaited
+    Storage.json("settings.json")                  # 8: not awaited
+    Cache.set("k", 1)                              # 9: not awaited
+'''
+    findings = findMissingAwaits(source, "app/middleware.py", NAMES)
+    assert [(finding.line, finding.call) for finding in findings] == [
+        (4, "Http.get"),
+        (7, "request.session(...).invalidate"),
+        (8, "Storage.json"),
+        (9, "Cache.set"),
+    ]

@@ -37,8 +37,15 @@ _AMBIGUOUS = {
     "items", "set", "first", "has", "put", "add", "remove", "find", "sum", "min", "max", "avg", "pluck",
     "value", "each", "all", "json", "size", "read", "write", "exists", "missing", "check", "make", "raw",
     "push", "forget", "flush", "increment", "decrement", "move", "files", "select", "run", "is", "id", "user",
-    "many", "event", "handle", "statement", "send", "reset",
+    "many", "event", "handle", "statement", "send", "reset", "validated", "safe",
 }
+
+# Ambiguous names that a chain of calls does not make I/O on its own (`context().set(...)`,
+# `response.throw().json()`): only reported when called straight on a class or facade
+_ONLY_ON_A_CLASS = {"set", "json", "raw", "validated", "safe"}
+
+# Calls on a class that build something instead of doing I/O, though another class has the same name
+_NOT_IO = {("DB", "raw")}
 
 # Calls that take awaitables and await them for you
 _AWAITERS = {"gather", "wait", "wait_for", "shield", "create_task", "ensure_future", "run", "runAsync", "as_completed"}
@@ -168,9 +175,23 @@ class _Visitor(ast.NodeVisitor):
         this.visitBody(node.body)
 
     def visit_Call(this, node: ast.Call) -> None:
-        if _calledName(node) not in _AWAITERS and this._isAwaitableCall(node):
-            this.findings.append(MissingAwaitFinding(this.path, node.lineno, _described(node)))
+        if _calledName(node) not in _AWAITERS:
+            # Http.get(url).throw().json(): the plain json() is fine, the get() before it is not
+            missing = node if this._isAwaitableCall(node) else this._awaitableInChain(node)
+            if missing is not None:
+                this.findings.append(MissingAwaitFinding(this.path, missing.lineno, _described(missing)))
         this._visitInside(node)
+
+    def _awaitableInChain(this, node: ast.Call) -> ast.Call | None:
+        receiver = node.func.value if isinstance(node.func, ast.Attribute) else None
+        while isinstance(receiver, (ast.Call, ast.Attribute)):
+            if isinstance(receiver, ast.Call):
+                if this._isAwaitableCall(receiver):
+                    return receiver
+                receiver = receiver.func
+            else:
+                receiver = receiver.value
+        return None
 
     def _visitInside(this, node: ast.Call) -> None:
         """The receiver chain and the arguments of a call, but not the call itself."""
@@ -212,7 +233,20 @@ class _Visitor(ast.NodeVisitor):
             return False
         if func.attr not in _AMBIGUOUS:
             return True
+        if (_rootName(func.value), func.attr) in _NOT_IO:
+            return False
+        if func.attr in _ONLY_ON_A_CLASS:
+            # Storage.json(path), Cache.set(...): straight on the class or facade
+            return (isinstance(func.value, ast.Name) and func.value.id[:1].isupper()
+                    and func.value.id not in this.modules)
         return _onAClassOrQuery(func.value, this.modules)
+
+
+def _rootName(receiver: ast.expr) -> str | None:
+    root = receiver
+    while isinstance(root, (ast.Call, ast.Attribute, ast.Subscript)):
+        root = root.func if isinstance(root, ast.Call) else root.value
+    return root.id if isinstance(root, ast.Name) else None
 
 
 def _onAClassOrQuery(receiver: ast.expr, modules: set[str]) -> bool:
