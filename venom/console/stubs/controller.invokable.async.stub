@@ -1,0 +1,10 @@
+from venom import ctx, public, view
+from {{ controllersModule }}.Controller import Controller
+
+
+class {{ class }}(Controller):
+    """A single-action controller: route straight to the class, Route.get('/about', {{ class }})."""
+
+    @public
+    async def __call__(this, request: ctx.Request):
+        return view('{{ viewName }}')

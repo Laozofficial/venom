@@ -1,0 +1,10 @@
+from venom import Job
+
+
+class {{ class }}(Job):
+    def __init__(this):
+        pass
+
+    async def handle(this):
+        """Execute the job."""
+        pass

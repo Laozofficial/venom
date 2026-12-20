@@ -1,0 +1,8 @@
+from venom import public
+{{ eventImport }}
+
+class {{ class }}:
+    @public
+    async def handle(this, event{{ eventHint }}):
+        """Handle the event."""
+        pass

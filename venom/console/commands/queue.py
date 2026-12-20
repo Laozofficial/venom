@@ -23,6 +23,9 @@ class MakeJobCommand(GeneratorCommand):
 
     def handle(this) -> int:
         stub = "job.sync.stub" if this.option("sync") else ("job.batched.stub" if this.option("batched") else "job.stub")
+        if stub != "job.sync.stub":
+            # Once the project uses async, a queued job's handle() is async; --sync stays a sync job
+            stub = this.asyncVersion(stub)
         return 0 if this.writeClass(this.qualifyClass(this.argument("name")), stub, {}) else 1
 
 

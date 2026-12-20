@@ -8,6 +8,7 @@ class MakeControllerCommand(GeneratorCommand):
         " {--r|resource : Generate a resource controller}"
         " {--m|model= : Generate a resource controller for the given model}"
         " {--i|invokable : Generate a single-method controller}"
+        " {--sync : Write sync actions even though the project uses async}"
         " {--force : Overwrite the controller if it exists}"
     )
     description = "Create a new controller class"
@@ -29,6 +30,8 @@ class MakeControllerCommand(GeneratorCommand):
             stub = "controller.resource.stub"
         else:
             stub = "controller.plain.stub"
+        if stub != "controller.plain.stub":
+            stub = this.asyncVersion(stub)
         this.ensureBaseController()
         return 0 if this.writeClass(className, stub, {"param": param, "viewPrefix": viewPrefix, "viewName": snake(base)}) else 1
 

@@ -1,0 +1,8 @@
+from venom import ShouldQueue, public
+{{ eventImport }}
+
+class {{ class }}(ShouldQueue):
+    @public
+    async def handle(this, event{{ eventHint }}):
+        """Handle the event, on the queue."""
+        pass

@@ -9,6 +9,14 @@ this.seed(), this.artisan(...) with expectsQuestion and assertExitCode, this.moc
 time travel (this.travel(5).minutes(), freezeTime) and the auth assertions. Exceptions.fake()
 records reported exceptions. Under `venom test --parallel` each process gets its own test database
 (ParallelTesting).
+
+A test method may be `async def`; it is awaited on an event loop of its own, together with
+`async def asyncSetUp(this)` and `async def asyncTearDown(this)` when the class has them:
+
+    class OrderTest(TestCase):
+        async def test_total(this):
+            order = await Order.query().firstAsync()
+            this.assertEqual(order.total, 30)
 """
 
 from __future__ import annotations
@@ -746,6 +754,38 @@ class TestCase(unittest.TestCase):
             this.refreshDatabase()
         if isinstance(this, DatabaseTransactions):
             this._beginDatabaseTransactions()
+
+    # Async tests ----------------------------------------------------------------------------------------
+
+    def _callSetUp(this) -> None:
+        super()._callSetUp()
+        if callable(getattr(this, "asyncSetUp", None)):
+            this.runAsyncTest(this.asyncSetUp())
+
+    def _callTestMethod(this, method: Callable[..., Any]) -> None:
+        """`async def test_...` is run on an event loop; a sync test runs as it always has."""
+        import inspect
+
+        if inspect.iscoroutinefunction(method):
+            this.runAsyncTest(method())
+            return
+        super()._callTestMethod(method)
+
+    def _callTearDown(this) -> None:
+        if callable(getattr(this, "asyncTearDown", None)):
+            this.runAsyncTest(this.asyncTearDown())
+        super()._callTearDown()
+
+    def runAsyncTest(this, coroutine: Any) -> Any:
+        """Await a coroutine on this test's event loop. asyncSetUp, the test and asyncTearDown share
+        the loop, so a connection pool opened in one is still usable in the next."""
+        import asyncio
+
+        runner = getattr(this, "_asyncRunner", None)
+        if runner is None:
+            runner = this._asyncRunner = asyncio.Runner()
+            this.addCleanup(runner.close)
+        return runner.run(coroutine)
 
     def _afterTest(this) -> None:
         """Run artisan calls nobody asserted on (their expectations still count), and undo time travel."""

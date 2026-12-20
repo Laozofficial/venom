@@ -11,36 +11,34 @@ from venom.http.middleware import Middleware
 
 
 class StartSession(Middleware):
-    """Load the session named by the cookie before the route, save it and set the cookie after."""
+    """Load the session named by the cookie before the route, save it and set the cookie after.
+
+    handleAsync is the same for a pipeline that runs on the event loop (an async action): the
+    session store is read and written without blocking it."""
 
     def handle(this, request: Any, next: Callable[[Any], Any]) -> Any:
         from venom.foundation.application import Application
 
-        app = Application.current()
-        sessions = app.sessions
-        session = sessions.fromRequest(request)
-        requestContext = context()
-        requestContext.set("session", session)
-        auth = requestContext.get("auth")
-        if auth is not None:
-            auth.session = session
-        if sessions.shouldCollectGarbage():
-            session.store.gc(sessions.lifetime)
+        sessions = Application.current().sessions
+        session = sessions.startRequest(request)
         try:
             response = next(request)
         finally:
             # Validation and authorization failures leave the pipeline as exceptions, and the
             # errors they flashed must still reach the next request, so the session is saved
             # and its cookie queued whether or not the action returned.
-            if request.isMethod("GET") and not request.ajax() and not request.wantsJson():
-                session.setPreviousUrl(request.fullUrl())
-            session.save()
-            cookies = requestContext.get("cookies")
-            if cookies is not None:
-                cookies.queue(sessions.cookieName, sessions.cookieValue(session),
-                              None if sessions.expireOnClose else sessions.lifetime,
-                              path=sessions.path, domain=sessions.domain, secure=sessions.secure,
-                              httpOnly=sessions.httpOnly, sameSite=sessions.sameSite)
+            sessions.finishRequest(request, session)
+        return response
+
+    async def handleAsync(this, request: Any, next: Callable[[Any], Any]) -> Any:
+        from venom.foundation.application import Application
+
+        sessions = Application.current().sessions
+        session = await sessions.startRequestAsync(request)
+        try:
+            response = await next(request)
+        finally:
+            await sessions.finishRequestAsync(request, session)
         return response
 
 

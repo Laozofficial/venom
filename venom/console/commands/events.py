@@ -22,6 +22,7 @@ class MakeListenerCommand(GeneratorCommand):
         "make:listener {name : The name of the listener}"
         " {--e|event= : The event class the listener handles}"
         " {--queued : Make the listener run on the queue}"
+        " {--sync : Write a sync listener even though the project uses async}"
         " {--force : Overwrite if it exists}"
     )
     description = "Create a new event listener class"
@@ -37,7 +38,7 @@ class MakeListenerCommand(GeneratorCommand):
             eventHint = f": {eventClass}"
         else:
             eventImport, eventHint = "", ""
-        stub = "listener.queued.stub" if this.option("queued") else "listener.stub"
+        stub = this.asyncVersion("listener.queued.stub" if this.option("queued") else "listener.stub")
         path = this.writeClass(className, stub, {"eventImport": eventImport, "eventHint": eventHint})
         if path and not eventName:
             this.comment("Type hint the event on handle() and the listener is discovered automatically.")

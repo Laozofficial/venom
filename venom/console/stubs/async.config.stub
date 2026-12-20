@@ -1,0 +1,23 @@
+"""Async: `async def` controllers and middleware, and the Async methods. See /docs/0.x/async."""
+
+from venom import env
+
+config = {
+    # Written by `venom install:async`. While it is on, the make: commands write async classes
+    # (add --sync for a sync one). Sync controllers and middleware keep working either way.
+    'enabled': True,
+
+    # Worker threads for sync code: sync controllers and middleware, and runSync().
+    'threads': 40,
+
+    # Log a warning when an async action holds the event loop this many milliseconds without
+    # awaiting, naming the route. 0 turns it off. On while APP_DEBUG is, off in production.
+    'warnBlockingMs': 100 if env('APP_DEBUG', False) else 0,
+
+    # The async database pool of each connection (VenomORM): connections kept open, and the most
+    # open at once.
+    'pool': {
+        'min': 1,
+        'max': 10,
+    },
+}

@@ -1,0 +1,8 @@
+from venom import Middleware, ctx, public
+
+
+class {{ class }}(Middleware):
+    @public
+    async def handle(this, request: ctx.Request, next):
+        """Run before the request reaches the route. Return await next(request) to continue."""
+        return await next(request)

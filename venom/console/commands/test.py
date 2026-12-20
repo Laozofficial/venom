@@ -5,7 +5,8 @@
     venom test --parallel --processes=4 --recreate-databases
     venom test -- -v --lf
 
-The tests run on pytest; everything after `--` is handed to it as written. --parallel spreads them
+The tests run on pytest; everything after `--` is handed to it as written. `async def` tests run
+too: the command loads venom.support.async_testing for them. --parallel spreads them
 over several processes with pytest-xdist, each with its own test database (ParallelTesting).
 """
 
@@ -18,6 +19,8 @@ import sys
 from pathlib import Path
 
 from venom.console import Command
+
+ASYNC_TESTING = "venom.support.async_testing"
 
 
 class TestCommand(Command):
@@ -40,6 +43,10 @@ class TestCommand(Command):
         if this.option("stop-on-failure"):
             arguments.append("-x")
         environment = dict(os.environ)
+        # `async def test_...` functions run without another plugin (venom.support.async_testing)
+        plugins = [name for name in environment.get("PYTEST_PLUGINS", "").split(",") if name.strip()]
+        if ASYNC_TESTING not in plugins:
+            environment["PYTEST_PLUGINS"] = ",".join([*plugins, ASYNC_TESTING])
         if this.option("parallel") or this.option("processes"):
             arguments += ["-n", this.processes()]
             if this.option("recreate-databases"):

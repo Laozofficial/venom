@@ -8,6 +8,10 @@
     Cache.tags(['people', 'authors']).put('john', john, 60)
     with Cache.lock('reports', 10):
         ...
+
+    value = await Cache.getAsync('key')            # async code: the same methods with Async
+    posts = await Cache.rememberAsync('posts', 3600, loadPosts)
+    await Cache.lock('reports', 10).getAsync(buildReport)
     cache('key', 'default')
 
 config/cache.py: a default store and `stores` with drivers array, file, database, redis and null,
@@ -33,6 +37,7 @@ from venom.cache.stores import (
     RedisStore,
     Store,
 )
+from venom.support.asynchronous import awaitCall, runSync
 
 
 def secondsFrom(ttl: Any) -> int | None:
@@ -64,7 +69,10 @@ class Repository:
     def get(this, key: str | list[str], default: Any = None) -> Any:
         if isinstance(key, list):
             return this.many(key)
-        value = this.store.get(key)
+        return this._answer(key, this.store.get(key), default)
+
+    def _answer(this, key: str, value: Any, default: Any) -> Any:
+        """What get() hands back for what the store found, firing hit or miss."""
         if value is None:
             this._fire("miss", key)
             return default() if callable(default) else default
@@ -73,7 +81,10 @@ class Repository:
 
     def many(this, keys: list[str] | dict[str, Any]) -> dict[str, Any]:
         defaults = keys if isinstance(keys, dict) else {key: None for key in keys}
-        found = this.store.many(list(defaults))
+        return this._withDefaults(defaults, this.store.many(list(defaults)))
+
+    @staticmethod
+    def _withDefaults(defaults: dict[str, Any], found: dict[str, Any]) -> dict[str, Any]:
         return {key: (found.get(key) if found.get(key) is not None else default) for key, default in defaults.items()}
 
     def has(this, key: str) -> bool:
@@ -148,6 +159,91 @@ class Repository:
     def clear(this) -> bool:
         return this.flush()
 
+    # Async ------------------------------------------------------------------------------------------
+    #
+    # The same API for async code: await Cache.getAsync('key'). Keys, TTLs, defaults and events are
+    # worked out as above; only the trip to the store is awaited.
+
+    async def getAsync(this, key: str | list[str], default: Any = None) -> Any:
+        if isinstance(key, list):
+            return await this.manyAsync(key)
+        return this._answer(key, await _storeCall(this.store, "get", key), default)
+
+    async def manyAsync(this, keys: list[str] | dict[str, Any]) -> dict[str, Any]:
+        defaults = keys if isinstance(keys, dict) else {key: None for key in keys}
+        return this._withDefaults(defaults, await _storeCall(this.store, "many", list(defaults)))
+
+    async def hasAsync(this, key: str) -> bool:
+        return await _storeCall(this.store, "get", key) is not None
+
+    async def missingAsync(this, key: str) -> bool:
+        return not await this.hasAsync(key)
+
+    async def pullAsync(this, key: str, default: Any = None) -> Any:
+        value = await this.getAsync(key, default)
+        await this.forgetAsync(key)
+        return value
+
+    async def putAsync(this, key: str | dict[str, Any], value: Any = None, ttl: Any = "default") -> bool:
+        if isinstance(key, dict):
+            return await this.putManyAsync(key, value if value is not None else ttl)
+        seconds = this._seconds(ttl)
+        if seconds == 0:
+            return await this.forgetAsync(key)
+        result = await _storeCall(this.store, "put", key, value, seconds)
+        this._fire("write", key, value, seconds)
+        return result
+
+    async def setAsync(this, key: str, value: Any, ttl: Any = "default") -> bool:
+        return await this.putAsync(key, value, ttl)
+
+    async def putManyAsync(this, values: dict[str, Any], ttl: Any = "default") -> bool:
+        return await _storeCall(this.store, "putMany", values, this._seconds(ttl))
+
+    async def addAsync(this, key: str, value: Any, ttl: Any = "default") -> bool:
+        seconds = this._seconds(ttl)
+        if seconds == 0:
+            return False
+        return await _storeCall(this.store, "add", key, value, seconds)
+
+    async def foreverAsync(this, key: str, value: Any) -> bool:
+        return await _storeCall(this.store, "forever", key, value)
+
+    async def rememberAsync(this, key: str, ttl: Any, callback: Callable[[], Any]) -> Any:
+        """remember() for async code. The callback may be async def or sync (a sync one runs on a worker thread)."""
+        value = await _storeCall(this.store, "get", key)
+        if value is not None:
+            return value
+        value = await awaitCall(callback)
+        await this.putAsync(key, value, ttl)
+        return value
+
+    async def rememberForeverAsync(this, key: str, callback: Callable[[], Any]) -> Any:
+        return await this.rememberAsync(key, None, callback)
+
+    async def searAsync(this, key: str, callback: Callable[[], Any]) -> Any:
+        return await this.rememberForeverAsync(key, callback)
+
+    async def incrementAsync(this, key: str, amount: int = 1) -> int:
+        return await _storeCall(this.store, "increment", key, amount)
+
+    async def decrementAsync(this, key: str, amount: int = 1) -> int:
+        return await _storeCall(this.store, "decrement", key, amount)
+
+    async def forgetAsync(this, key: str) -> bool:
+        result = await _storeCall(this.store, "forget", key)
+        this._fire("forget", key)
+        return result
+
+    async def deleteAsync(this, key: str) -> bool:
+        return await this.forgetAsync(key)
+
+    async def flushAsync(this) -> bool:
+        return await _storeCall(this.store, "flush")
+
+    async def clearAsync(this) -> bool:
+        return await this.flushAsync()
+
     # Locks and tags ---------------------------------------------------------------------------------
 
     def lock(this, name: str, seconds: int = 0, owner: str | None = None) -> Lock:
@@ -189,6 +285,25 @@ class Repository:
             this.events(kind, this.name, key, value, seconds)
 
 
+async def _storeCall(store: Any, method: str, *args: Any) -> Any:
+    """store.<method>Async(*args), or for a store of your own without async methods, the sync method
+    on a worker thread."""
+    asyncMethod = getattr(store, method + "Async", None)
+    if asyncMethod is not None:
+        return await asyncMethod(*args)
+    return await runSync(getattr(store, method), *args)
+
+
+def _newTagVersion() -> str:
+    import secrets
+
+    return secrets.token_hex(8)
+
+
+def _namespaced(versions: str, key: str) -> str:
+    return hashlib.sha1(versions.encode()).hexdigest() + ":" + key
+
+
 class TaggedCache:
     """Tags without a store that knows them: every tag owns a version id, and a tagged key is
     namespaced by its tags' versions, so flushing a tag renews its id and orphans the old keys."""
@@ -203,15 +318,65 @@ class TaggedCache:
             tagKey = f"tag:{tag}:key"
             version = this.repository.store.get(tagKey)
             if version is None:
-                import secrets
-
-                version = secrets.token_hex(8)
+                version = _newTagVersion()
                 this.repository.store.forever(tagKey, version)
             versions.append(str(version))
         return "|".join(versions)
 
     def taggedKey(this, key: str) -> str:
-        return hashlib.sha1(this._versions().encode()).hexdigest() + ":" + key
+        return _namespaced(this._versions(), key)
+
+    async def _versionsAsync(this) -> str:
+        versions = []
+        for tag in this.tagNames:
+            tagKey = f"tag:{tag}:key"
+            version = await _storeCall(this.repository.store, "get", tagKey)
+            if version is None:
+                version = _newTagVersion()
+                await _storeCall(this.repository.store, "forever", tagKey, version)
+            versions.append(str(version))
+        return "|".join(versions)
+
+    async def taggedKeyAsync(this, key: str) -> str:
+        return _namespaced(await this._versionsAsync(), key)
+
+    async def getAsync(this, key: str, default: Any = None) -> Any:
+        return await this.repository.getAsync(await this.taggedKeyAsync(key), default)
+
+    async def putAsync(this, key: str, value: Any, ttl: Any = "default") -> bool:
+        return await this.repository.putAsync(await this.taggedKeyAsync(key), value, ttl)
+
+    async def addAsync(this, key: str, value: Any, ttl: Any = "default") -> bool:
+        return await this.repository.addAsync(await this.taggedKeyAsync(key), value, ttl)
+
+    async def foreverAsync(this, key: str, value: Any) -> bool:
+        return await this.repository.foreverAsync(await this.taggedKeyAsync(key), value)
+
+    async def rememberAsync(this, key: str, ttl: Any, callback: Callable[[], Any]) -> Any:
+        return await this.repository.rememberAsync(await this.taggedKeyAsync(key), ttl, callback)
+
+    async def rememberForeverAsync(this, key: str, callback: Callable[[], Any]) -> Any:
+        return await this.repository.rememberForeverAsync(await this.taggedKeyAsync(key), callback)
+
+    async def hasAsync(this, key: str) -> bool:
+        return await this.repository.hasAsync(await this.taggedKeyAsync(key))
+
+    async def pullAsync(this, key: str, default: Any = None) -> Any:
+        return await this.repository.pullAsync(await this.taggedKeyAsync(key), default)
+
+    async def incrementAsync(this, key: str, amount: int = 1) -> int:
+        return await this.repository.incrementAsync(await this.taggedKeyAsync(key), amount)
+
+    async def decrementAsync(this, key: str, amount: int = 1) -> int:
+        return await this.repository.decrementAsync(await this.taggedKeyAsync(key), amount)
+
+    async def forgetAsync(this, key: str) -> bool:
+        return await this.repository.forgetAsync(await this.taggedKeyAsync(key))
+
+    async def flushAsync(this) -> bool:
+        for tag in this.tagNames:
+            await _storeCall(this.repository.store, "forget", f"tag:{tag}:key")
+        return True
 
     def get(this, key: str, default: Any = None) -> Any:
         return this.repository.get(this.taggedKey(key), default)
@@ -483,6 +648,20 @@ class CacheFacade:
     def tags(cls, *names: Any) -> TaggedCache:
         return cls.manager.store().tags(*names)
 
+
+def _forwardAsync(name: str) -> classmethod:
+    async def method(cls: type[CacheFacade], *args: Any, **kwargs: Any) -> Any:
+        return await getattr(cls.manager.store(), name)(*args, **kwargs)
+
+    method.__name__ = name
+    return classmethod(method)
+
+
+# Cache.getAsync(...) and the other async methods, on the default store
+for _name in ("getAsync", "manyAsync", "hasAsync", "missingAsync", "pullAsync", "putAsync", "setAsync", "putManyAsync", "addAsync",
+              "foreverAsync", "rememberAsync", "rememberForeverAsync", "searAsync", "incrementAsync", "decrementAsync", "forgetAsync",
+              "deleteAsync", "flushAsync", "clearAsync"):
+    setattr(CacheFacade, _name, _forwardAsync(_name))
 
 Cache = CacheFacade
 

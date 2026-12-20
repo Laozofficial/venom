@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "venom-framework"
-version = "0.0.20"
+version = "0.0.21"
 description = "Laravel for people who have never written Python."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -41,6 +41,9 @@ all = ["venom-orm[all]>=0.0.7,<0.1"]
 sqs = ["boto3>=1.26"]
 dynamodb = ["boto3>=1.26"]
 sftp = ["paramiko>=3"]
+# Async support, installed by `venom install:async`: the async Redis client (cache, session, queue),
+# SMTP mail on the event loop, and local disk files read and written without blocking it.
+async = ["redis>=5", "aiosmtplib>=3", "aiofiles>=23"]
 # venom test --parallel
 parallel = ["pytest-xdist>=3"]
 # The QR code on the two-factor settings page
@@ -119,6 +122,7 @@ serve = "venom.console.commands.serve:ServeCommand"
 "make:view" = "venom.console.commands.make.simple:MakeViewCommand"
 "lang:publish" = "venom.console.commands.publish:LangPublishCommand"
 "install:precognition" = "venom.console.commands.precognition:InstallPrecognitionCommand"
+"install:async" = "venom.console.commands.asynchronous:InstallAsyncCommand"
 
 [project.entry-points."venom.command_providers"]
 project = "venom.console.project:registerProjectCommands"

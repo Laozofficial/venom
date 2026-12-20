@@ -8,12 +8,18 @@
 
     Http.fake({'github.com/*': Http.response({'ok': True}, 200)})
     Http.assertSent(lambda request: request.url().startswith('https://github.com'))
+
+Async code awaits the same calls with Async on the verb, sent on httpx.AsyncClient:
+
+    response = await Http.withToken(token).timeout(5).getAsync(url)
+    results = await Http.poolAsync(lambda pool: [pool.as_('first').get(a), pool.as_('second').get(b)])
 """
 
 from __future__ import annotations
 
 import base64
 import fnmatch
+import inspect
 import json as jsonModule
 import mimetypes
 import re
@@ -539,6 +545,10 @@ class PendingRequest:
         def wrap(request: Request, nextHandler: Callable[[Request], Response]) -> Response:
             return nextHandler(middleware(request) or request)
 
+        async def wrapAsync(request: Request, nextHandler: Callable[[Request], Any]) -> Response:
+            return await nextHandler(await _settled(middleware(request)) or request)
+
+        wrap.asyncLayer = wrapAsync  # type: ignore[attr-defined]
         return this.withMiddleware(wrap)
 
     def withResponseMiddleware(this, middleware: Callable[[Response], Response | None]) -> "PendingRequest":
@@ -546,6 +556,11 @@ class PendingRequest:
             response = nextHandler(request)
             return middleware(response) or response
 
+        async def wrapAsync(request: Request, nextHandler: Callable[[Request], Any]) -> Response:
+            response = await nextHandler(request)
+            return await _settled(middleware(response)) or response
+
+        wrap.asyncLayer = wrapAsync  # type: ignore[attr-defined]
         return this.withMiddleware(wrap)
 
     def async_(this) -> "PendingRequest":
@@ -597,42 +612,99 @@ class PendingRequest:
         return this.send("OPTIONS", url, {this.bodyFormat: data} if data is not None else {})
 
     def send(this, method: str, url: str, options: dict[str, Any] | None = None) -> Response:
-        options = dict(options or {})
-        request = this._buildRequest(method, url, options)
-        retrying = this.retryTimes > 1
+        request = this._buildRequest(method, url, dict(options or {}))
         attempt = 0
         while True:
             attempt += 1
             try:
                 response = this._dispatch(request)
             except ConnectionException as error:
-                if attempt < this.retryTimes and this._shouldRetry(error):
-                    this._sleepBeforeRetry(attempt, error)
-                    continue
-                raise
-            if response.failed() and retrying:
-                failure = RequestException(response)
-                if attempt < this.retryTimes and this._shouldRetry(failure):
-                    this._sleepBeforeRetry(attempt, failure)
-                    continue
-                if this.retryThrow or this.throwOnFailure:
-                    if this.throwCallback is not None:
-                        this.throwCallback(response, failure)
-                    raise failure
-                return response
-            if this.throwOnFailure and response.failed():
-                response.throw(this.throwCallback)
-            return response
+                waitFor = this._retryAfterConnectionError(attempt, error)
+            else:
+                waitFor = this._retryAfterResponse(attempt, response)
+                if waitFor is None:
+                    return response
+            if waitFor:
+                time.sleep(waitFor)
+
+    # Async verbs: the same request, retries, middleware, fakes and recording, sent on httpx.AsyncClient.
+
+    async def getAsync(this, url: str, query: dict[str, Any] | str | None = None) -> Response:
+        return await this.sendAsync("GET", url, {"query": query} if query is not None else {})
+
+    async def headAsync(this, url: str, query: dict[str, Any] | str | None = None) -> Response:
+        return await this.sendAsync("HEAD", url, {"query": query} if query is not None else {})
+
+    async def postAsync(this, url: str, data: Any = None) -> Response:
+        return await this.sendAsync("POST", url, {this.bodyFormat: data} if data is not None else {})
+
+    async def patchAsync(this, url: str, data: Any = None) -> Response:
+        return await this.sendAsync("PATCH", url, {this.bodyFormat: data} if data is not None else {})
+
+    async def putAsync(this, url: str, data: Any = None) -> Response:
+        return await this.sendAsync("PUT", url, {this.bodyFormat: data} if data is not None else {})
+
+    async def deleteAsync(this, url: str, data: Any = None) -> Response:
+        return await this.sendAsync("DELETE", url, {this.bodyFormat: data} if data is not None else {})
+
+    async def optionsAsync(this, url: str, data: Any = None) -> Response:
+        return await this.sendAsync("OPTIONS", url, {this.bodyFormat: data} if data is not None else {})
+
+    async def sendAsync(this, method: str, url: str, options: dict[str, Any] | None = None) -> Response:
+        import asyncio
+
+        request = this._buildRequest(method, url, dict(options or {}))
+        attempt = 0
+        while True:
+            attempt += 1
+            try:
+                response = await this._dispatchAsync(request)
+            except ConnectionException as error:
+                waitFor = this._retryAfterConnectionError(attempt, error)
+            else:
+                waitFor = this._retryAfterResponse(attempt, response)
+                if waitFor is None:
+                    return response
+            if waitFor:
+                await asyncio.sleep(waitFor)
+
+    # Retrying: one set of rules for send and sendAsync. Each returns how many seconds to wait before
+    # the next attempt, None when the response is final, or raises when the request has failed for good.
+
+    def _retryAfterConnectionError(this, attempt: int, error: ConnectionException) -> float:
+        if attempt < this.retryTimes and this._shouldRetry(error):
+            return this._secondsBeforeRetry(attempt, error)
+        raise error
+
+    def _retryAfterResponse(this, attempt: int, response: Response) -> float | None:
+        if response.failed() and this.retryTimes > 1:
+            failure = RequestException(response)
+            if attempt < this.retryTimes and this._shouldRetry(failure):
+                return this._secondsBeforeRetry(attempt, failure)
+            if this.retryThrow or this.throwOnFailure:
+                if this.throwCallback is not None:
+                    this.throwCallback(response, failure)
+                raise failure
+            return None
+        if this.throwOnFailure and response.failed():
+            response.throw(this.throwCallback)
+        return None
 
     def _shouldRetry(this, error: BaseException) -> bool:
         if this.retryWhen is None:
             return True
         return bool(this.retryWhen(error, this))
 
-    def _sleepBeforeRetry(this, attempt: int, error: BaseException) -> None:
+    def _secondsBeforeRetry(this, attempt: int, error: BaseException) -> float:
         delay = this.retryDelay(attempt, error) if callable(this.retryDelay) else this.retryDelay
         if delay and not this.factory.sleepingDisabled:
-            time.sleep(delay / 1000)
+            return delay / 1000
+        return 0
+
+    def _sleepBeforeRetry(this, attempt: int, error: BaseException) -> None:
+        waitFor = this._secondsBeforeRetry(attempt, error)
+        if waitFor:
+            time.sleep(waitFor)
 
     def _buildRequest(this, method: str, url: str, options: dict[str, Any]) -> Request:
         fullUrl = this._expandUrl(url)
@@ -693,8 +765,47 @@ class PendingRequest:
             handler = (lambda nextHandler, layer: (lambda incoming: layer(incoming, nextHandler)))(handler, middleware)
         return handler(request)
 
+    async def _dispatchAsync(this, request: Request) -> Response:
+        """The same middleware chain as _dispatch. An `async def` middleware awaits next(request); a sync
+        one runs on a worker thread, and its next(request) hands the rest of the chain back to the loop."""
+        import asyncio
+
+        from venom.support.asynchronous import isAsync, runSync
+
+        async def transport(finalRequest: Request) -> Response:
+            for callback in this.beforeSendingCallbacks:
+                result = callback(finalRequest, this.optionsMap)
+                if inspect.isawaitable(result):
+                    await result
+            return await this.factory.performAsync(this, finalRequest)
+
+        def layered(nextHandler: Callable[[Request], Any], layer: Callable) -> Callable[[Request], Any]:
+            asyncForm = getattr(layer, "asyncLayer", None)
+            if asyncForm is not None:
+                return lambda incoming: asyncForm(incoming, nextHandler)
+            if isAsync(layer):
+                return lambda incoming: layer(incoming, nextHandler)
+
+            async def onAThread(incoming: Request) -> Response:
+                loop = asyncio.get_running_loop()
+
+                def nextFromThread(passed: Request) -> Response:
+                    return asyncio.run_coroutine_threadsafe(nextHandler(passed), loop).result()
+
+                return await runSync(layer, incoming, nextFromThread)
+
+            return onAThread
+
+        handler: Callable[[Request], Any] = transport
+        for middleware in reversed(this.middlewareList):
+            handler = layered(handler, middleware)
+        return await handler(request)
+
     def pool(this, callback: Callable[["Pool"], Any]) -> dict[Any, Response]:
         return this.factory.pool(callback)
+
+    async def poolAsync(this, callback: Callable[["Pool"], Any]) -> dict[Any, Response]:
+        return await this.factory.poolAsync(callback)
 
     def __getattr__(this, name: str) -> Any:
         macro = this.factory.macros.get(name)
@@ -734,9 +845,10 @@ class _RecordingRequest:
 
     def __getattr__(this, name: str) -> Any:
         target = getattr(this.pending, name)
-        if name in {"get", "head", "post", "patch", "put", "delete", "options", "send"}:
+        verb = name.removesuffix("Async")
+        if verb in {"get", "head", "post", "patch", "put", "delete", "options", "send"}:
             def record(*args: Any, **kwargs: Any) -> "_RecordingRequest":
-                this.call = (name, args, kwargs)
+                this.call = (verb, args, kwargs)
                 return this
 
             return record
@@ -753,6 +865,12 @@ class _RecordingRequest:
             raise HttpClientException("A pooled request was configured but never sent.")
         name, args, kwargs = this.call
         return getattr(this.pending, name)(*args, **kwargs)
+
+    async def runAsync(this) -> Response:
+        if this.call is None:
+            raise HttpClientException("A pooled request was configured but never sent.")
+        name, args, kwargs = this.call
+        return await getattr(this.pending, name + "Async")(*args, **kwargs)
 
 
 class ResponseSequence:
@@ -809,6 +927,7 @@ class Factory:
         this.globalOptions: list[Callable[[PendingRequest], Any]] = []
         this.responseSequences: list[ResponseSequence] = []
         this.transport: Callable[[PendingRequest, Request], Response] | None = None
+        this.asyncTransport: Callable[[PendingRequest, Request], Any] | None = None
 
     # Building ---------------------------------------------------------------------------------------
 
@@ -839,20 +958,44 @@ class Factory:
     def perform(this, pending: PendingRequest, request: Request) -> Response:
         response: Response | None = None
         try:
-            for stub in [*pending.stubCallbacks, *this.stubs]:
-                result = stub(request)
-                if result is None:
-                    continue
-                response = _materialise(result, request)
-                break
+            response = this._fakedResponse(pending, request)
             if response is None:
-                if pending.preventStray or this.strayPrevented:
-                    raise StrayRequestException(f"Attempted request to [{request.url()}] without a matching fake.")
                 response = (this.transport or _sendOverTheWire)(pending, request)
             return response
         finally:
             if this.recording:
                 this.recorded.append((request, response))
+
+    async def performAsync(this, pending: PendingRequest, request: Request) -> Response:
+        """perform() for async code: the same fakes and recording, then httpx.AsyncClient for the wire.
+        A sync transport set on the factory still works: it runs on a worker thread."""
+        from venom.support.asynchronous import runSync
+
+        response: Response | None = None
+        try:
+            response = this._fakedResponse(pending, request)
+            if response is None:
+                if this.asyncTransport is not None:
+                    response = await this.asyncTransport(pending, request)
+                elif this.transport is not None:
+                    response = await runSync(this.transport, pending, request)
+                else:
+                    response = await _sendOverTheWireAsync(pending, request)
+            return response
+        finally:
+            if this.recording:
+                this.recorded.append((request, response))
+
+    def _fakedResponse(this, pending: PendingRequest, request: Request) -> Response | None:
+        """The response a fake gives for this request, None to send it for real, or a stray-request error."""
+        for stub in [*pending.stubCallbacks, *this.stubs]:
+            result = stub(request)
+            if result is None:
+                continue
+            return _materialise(result, request)
+        if pending.preventStray or this.strayPrevented:
+            raise StrayRequestException(f"Attempted request to [{request.url()}] without a matching fake.")
+        return None
 
     def pool(this, callback: Callable[[Pool], Any]) -> dict[Any, Response]:
         import concurrent.futures
@@ -868,6 +1011,16 @@ class Factory:
                 except Exception as error:  # noqa: BLE001
                     results[key] = error
         return results
+
+    async def poolAsync(this, callback: Callable[[Pool], Any]) -> dict[Any, Response]:
+        """Http.pool for async code: every request is sent at the same time on the event loop."""
+        import asyncio
+
+        pool = Pool(this)
+        callback(pool)
+        keys = [key for key, _ in pool.entries]
+        outcomes = await asyncio.gather(*(recording.runAsync() for _, recording in pool.entries), return_exceptions=True)
+        return dict(zip(keys, outcomes))
 
     # Faking -----------------------------------------------------------------------------------------
 
@@ -994,6 +1147,11 @@ def _acceptsPair(callback: Callable, pair: tuple[Request, Response | None]) -> b
     return bool(callback(request, response) if count >= 2 else callback(request))
 
 
+async def _settled(value: Any) -> Any:
+    """Await value when a middleware handed back an awaitable, otherwise return it as it is."""
+    return await value if inspect.isawaitable(value) else value
+
+
 def _materialise(result: Any, request: Request) -> Response:
     if isinstance(result, Response):
         return result
@@ -1083,23 +1241,56 @@ def _sendOverTheWire(pending: PendingRequest, request: Request) -> Response:
 
 
 def _sendWithHttpx(httpx: Any, pending: PendingRequest, request: Request) -> Response:
-    verify: Any = pending.verifyTls
-    timeout = httpx.Timeout(pending.timeoutSeconds, connect=pending.connectTimeoutSeconds or pending.timeoutSeconds)
     try:
-        with httpx.Client(verify=verify, timeout=timeout, follow_redirects=pending.followRedirects, max_redirects=pending.maxRedirects,
-                          proxy=pending.proxyUrl) as client:
+        with httpx.Client(**_httpxClientOptions(httpx, pending)) as client:
             raw = client.request(request.method(), request.url(), headers=request.headers(), content=request.bodyBytes)
     except httpx.TimeoutException as error:
         raise ConnectionException(f"Request to [{request.url()}] timed out.") from error
     except httpx.TransportError as error:
         raise ConnectionException(f"Connection to [{request.url()}] failed: {error}") from error
-    headers = {}
-    for key, value in raw.headers.multi_items():
-        headers[key] = f"{headers[key]}\n{value}" if key in headers else value
     if pending.sink:
         from pathlib import Path
 
         Path(pending.sink).write_bytes(raw.content)
+    return _responseFromHttpx(raw, request)
+
+
+async def _sendOverTheWireAsync(pending: PendingRequest, request: Request) -> Response:
+    """The async wire: httpx.AsyncClient (httpx is a framework dependency, so nothing extra to install)."""
+    from venom.support.asynchronous import requirePackage, runSync
+
+    httpx = requirePackage("httpx", "The async HTTP client")
+    try:
+        async with httpx.AsyncClient(**_httpxClientOptions(httpx, pending)) as client:
+            raw = await client.request(request.method(), request.url(), headers=request.headers(), content=request.bodyBytes)
+    except httpx.TimeoutException as error:
+        raise ConnectionException(f"Request to [{request.url()}] timed out.") from error
+    except httpx.TransportError as error:
+        raise ConnectionException(f"Connection to [{request.url()}] failed: {error}") from error
+    if pending.sink:
+        from pathlib import Path
+
+        await runSync(Path(pending.sink).write_bytes, raw.content)
+    return _responseFromHttpx(raw, request)
+
+
+def _httpxClientOptions(httpx: Any, pending: PendingRequest) -> dict[str, Any]:
+    options: dict[str, Any] = {
+        "verify": pending.verifyTls,
+        "timeout": httpx.Timeout(pending.timeoutSeconds, connect=pending.connectTimeoutSeconds or pending.timeoutSeconds),
+        "follow_redirects": pending.followRedirects,
+        "max_redirects": pending.maxRedirects,
+        "proxy": pending.proxyUrl,
+    }
+    if "transport" in pending.optionsMap:          # an httpx transport, e.g. httpx.MockTransport in tests
+        options["transport"] = pending.optionsMap["transport"]
+    return options
+
+
+def _responseFromHttpx(raw: Any, request: Request) -> Response:
+    headers: dict[str, str] = {}
+    for key, value in raw.headers.multi_items():
+        headers[key] = f"{headers[key]}\n{value}" if key in headers else value
     return Response(raw.status_code, raw.content, headers, request)
 
 
@@ -1247,6 +1438,10 @@ class HttpFacade:
         return cls.factory.pool(callback)
 
     @classmethod
+    async def poolAsync(cls, callback: Callable[[Pool], Any]) -> dict[Any, Response]:
+        return await cls.factory.poolAsync(callback)
+
+    @classmethod
     def disableSleep(cls) -> None:
         cls.factory.disableSleep()
 
@@ -1271,7 +1466,8 @@ for _name in ("baseUrl", "withHeaders", "withHeader", "replaceHeaders", "without
               "withoutToken", "withUserAgent", "withCookies", "timeout", "connectTimeout", "retry", "withoutVerifying", "withOptions",
               "withoutRedirecting", "maxRedirects", "sinkTo", "throw_", "throwIf", "throwUnless", "beforeSending", "withMiddleware",
               "withRequestMiddleware", "withResponseMiddleware", "async_", "stub", "when", "unless",
-              "get", "head", "post", "patch", "put", "delete", "options", "send"):
+              "get", "head", "post", "patch", "put", "delete", "options", "send",
+              "getAsync", "headAsync", "postAsync", "patchAsync", "putAsync", "deleteAsync", "optionsAsync", "sendAsync"):
     setattr(HttpFacade, _name, _forward(_name))
 
 Http = HttpFacade
