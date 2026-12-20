@@ -11,6 +11,16 @@ read and patched:
 
 ## [Unreleased]
 
+## [0.0.22] - 2026-12-20
+
+### Added
+
+- `from venom import DB` has the async methods: `selectAsync`, `selectOneAsync`, `scalarAsync`, `insertAsync`, `insertGetIdAsync`, `updateAsync`, `deleteAsync`, `statementAsync`, `affectingStatementAsync`, `unpreparedAsync`, `cursorAsync`, `transactionAsync` (a callback or `async with`), `beginTransactionAsync`, `commitAsync`, `rollBackAsync`, `transactionLevelAsync` and `disconnectAsync`. With VenomORM they run on its async drivers; on the built-in connections the queries run on a worker thread. Async transactions and cursors need VenomORM.
+
+### Fixed
+
+- `make:controller --api` in an async app writes `await request.validateAsync(...)`, so validation rules that query the database (`exists`, `unique`) no longer run on the event loop.
+
 ## [0.0.21] - 2026-12-20
 
 Async for the whole framework, opt-in. An app that does not run `venom install:async` works exactly as before, and sync code keeps working in one that does.
