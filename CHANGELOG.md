@@ -11,6 +11,22 @@ read and patched:
 
 ## [Unreleased]
 
+## [0.0.21] - 2026-12-20
+
+Async for the whole framework, opt-in. An app that does not run `venom install:async` works exactly as before, and sync code keeps working in one that does.
+
+### Added
+
+- `venom install:async`: adds `venom-framework[async]` and the async driver extra for the app's database to `pyproject.toml` (and `requirements.txt`), installs them, writes `config/async.py`, and makes `make:controller`, `make:middleware`, `make:listener` and `make:job` write async classes (`--sync` for a sync one). It never changes code the app already has.
+- `async def` actions and middleware run on the event loop; sync ones keep running on worker threads, and the two mix in one route. A middleware may offer `handleAsync` for async routes; `StartSession`, `EncryptCookies` and `VerifyCsrfToken` do.
+- Streaming: an async generator returned from an action streams, plus `response().stream()` and `response().eventStream()` (server-sent events) with the new `StreamedResponse`.
+- `Async` methods: the HTTP client (`Http.getAsync` and every verb, `Http.poolAsync`), cache and locks, `Redis.async_()`, sessions, mail, storage, queues (`dispatchAsync`, `pushAsync`; jobs with `async def handle` run), events (`Event.dispatchAsync`, async listeners) and notifications (`notifyAsync`, `Notification.sendAsync`). Native where an async library exists (httpx, redis.asyncio, aiosmtplib, aiofiles), on a worker thread otherwise.
+- `request.validateAsync()` and `validateWithBagAsync()`.
+- `venom.support.asynchronous`: `runSync`, `runAsync`, `awaitCall`, `isAsync`, `asyncEnabled`, `AsyncNotInstalled`.
+- `config/async.py`: `threads` sets the worker thread pool, `warnBlockingMs` logs a warning naming the route when an async action holds the event loop, `pool` sizes the async database pool.
+- Testing: `async def test_*` methods on `TestCase` (with `asyncSetUp` and `asyncTearDown`), and a pytest plugin that `venom test` loads for plain `async def` test functions.
+- The `async` extra: `redis`, `aiosmtplib`, `aiofiles`.
+
 ## [0.0.20] - 2026-12-12
 
 ### Added
