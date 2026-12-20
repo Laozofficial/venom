@@ -607,7 +607,9 @@ class Application:
     async def _respondAsync(this, route: RouteDefinition, request: Request) -> Any:
         """_respond for an `async def` action, on the event loop. Exceptions are rendered the same way."""
         try:
-            return _toResponse(await this._invokeAsync(route, request))
+            result = await this._invokeAsync(route, request)
+            with syncCode():  # turning the result into a response is sync code, as a template is
+                return _toResponse(result)
         except Exception as error:
             rendered = this._renderException(request, error)
             if rendered is None:

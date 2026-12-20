@@ -120,3 +120,31 @@ def test_a_subclass_can_write_the_method_as_async_def():
         return await Mine().send("there")
 
     assert asyncio.run(work()) == "mine there"
+
+
+def test_request_user_is_awaited_in_async_code_and_a_resource_reads_it_plainly(project):
+    extra = """
+
+class Profile(JsonResource):
+    def toArray(this, request):
+        return {'name': this.resource['name'], 'guest': request.user() is None}
+
+
+@Route.get('/whoami')
+async def whoami(request: ctx.Request):
+    return {'user': await request.user()}
+
+
+@Route.get('/profile')
+async def profile(request: ctx.Request):
+    return Profile({'name': 'Ada'})
+
+
+@Route.get('/forgot-user')
+async def forgotUser(request: ctx.Request):
+    return {'guest': request.user() is None}
+"""
+    client = clientFor(project, extraRoutes="from venom.http.resources import JsonResource\n" + extra)
+    assert client.get("/whoami").json() == {"user": None}
+    assert client.get("/profile").json()["data"] == {"name": "Ada", "guest": True}
+    assert client.get("/forgot-user").status_code == 500

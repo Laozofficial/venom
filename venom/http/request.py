@@ -233,6 +233,13 @@ class Request:
 
         return currentAuth().guard(guard).user()
 
+    async def _userAsync(this, guard: str | None = None) -> "CurrentUser | None":
+        if "user" in this.attributes:
+            return this.attributes["user"]
+        from venom.auth import currentAuth
+
+        return await currentAuth().guard(guard).user()
+
     def hasValidSignature(this, absolute: bool = True, ignoreQuery: list[str] | None = None) -> bool:
         """True when this URL came from URL.signedRoute and has not expired."""
         from venom.routing.url_generator import UrlGenerator
