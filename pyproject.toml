@@ -48,7 +48,7 @@ async = ["redis>=5", "aiosmtplib>=3", "aiofiles>=23"]
 parallel = ["pytest-xdist>=3"]
 # The QR code on the two-factor settings page
 two-factor = ["segno>=1.5"]
-dev = ["pytest>=8", "pytest-xdist>=3", "ruff>=0.6", "httpx>=0.27", "venom-orm>=0.0.12,<0.1"]
+dev = ["pytest>=8", "pytest-xdist>=3", "ruff>=0.6", "flake8>=7", "httpx>=0.27", "venom-orm>=0.0.12,<0.1"]
 
 [project.entry-points."venom.commands"]
 about = "venom.console.commands.about:AboutCommand"
@@ -123,6 +123,10 @@ serve = "venom.console.commands.serve:ServeCommand"
 "lang:publish" = "venom.console.commands.publish:LangPublishCommand"
 "install:precognition" = "venom.console.commands.precognition:InstallPrecognitionCommand"
 "install:async" = "venom.console.commands.asynchronous:InstallAsyncCommand"
+
+# The missing-await check in your editor as you type: flake8 reports it as VEN001
+[project.entry-points."flake8.extension"]
+VEN = "venom.lint.flake8:MissingAwaitChecker"
 
 [project.entry-points."venom.command_providers"]
 project = "venom.console.project:registerProjectCommands"

@@ -11,6 +11,10 @@ read and patched:
 
 ## [Unreleased]
 
+### Added
+
+- A missing `await` shows in your editor as you type: installing Venom registers the `venom check:async` check with flake8 as `VEN001`, so editors that run flake8 (VS Code's Flake8 extension, PyCharm, Neovim) underline it. Findings now carry a column as well as a line.
+
 ## [0.0.23] - 2026-12-20
 
 ### Changed
