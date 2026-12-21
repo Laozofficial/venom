@@ -5,12 +5,14 @@
 
 Inside an `async def`, `User.find(1)` without await never runs the query; Venom raises MissingAwait
 when the code gets there. This command reads the code instead, so the mistake shows up in CI or an
-editor task. It knows which calls do I/O (the ones Venom and VenomORM let you await) and lists every
+editor. It knows which calls do I/O (the ones Venom and VenomORM let you await) and lists every
 one that is not awaited, with its file and line. It exits with 1 when it finds any.
 
 Names that are also plain Python methods (`get`, `count`, `first`, `update`...) are only reported when
 they are called on a class or facade (`Cache.get(...)`, `User.where(...).first()`), so `data.get("k")`
 on a dict is left alone.
+
+The same check runs in your editor as you type through flake8: see venom/lint/flake8.py.
 """
 
 from __future__ import annotations
@@ -56,6 +58,8 @@ class MissingAwaitFinding:
     path: str
     line: int
     call: str
+    # Where the call starts on its line, counted from 0, for editors and flake8
+    column: int = 0
 
     def __str__(this) -> str:
         return f"{this.path}:{this.line}  {this.call}() is not awaited"
@@ -98,6 +102,11 @@ def findMissingAwaits(source: str, path: str, names: set[str]) -> list[MissingAw
         tree = ast.parse(source, filename=path)
     except SyntaxError:
         return []
+    return findMissingAwaitsInTree(tree, path, names)
+
+
+def findMissingAwaitsInTree(tree: ast.AST, path: str, names: set[str]) -> list[MissingAwaitFinding]:
+    """findMissingAwaits for code that is already parsed, as flake8 hands it to its plugins."""
     findings: list[MissingAwaitFinding] = []
     # `import json` makes json a module: json.loads(text).get("k") is a dict, not a query
     modules = {alias.asname or alias.name.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.Import)
@@ -179,7 +188,8 @@ class _Visitor(ast.NodeVisitor):
             # Http.get(url).throw().json(): the plain json() is fine, the get() before it is not
             missing = node if this._isAwaitableCall(node) else this._awaitableInChain(node)
             if missing is not None:
-                this.findings.append(MissingAwaitFinding(this.path, missing.lineno, _described(missing)))
+                this.findings.append(MissingAwaitFinding(
+                    this.path, missing.lineno, _described(missing), missing.col_offset))
         this._visitInside(node)
 
     def _awaitableInChain(this, node: ast.Call) -> ast.Call | None:
