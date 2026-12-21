@@ -11,6 +11,14 @@ read and patched:
 
 ## [Unreleased]
 
+### Added
+
+- `venom.support.deprecation`: `@deprecated(since=..., removedIn=..., use=...)` for functions,
+  methods, coroutines and classes, `deprecatedAlias()` for a renamed name, and `warnDeprecated()`
+  for an option or argument. Each call warns with `VenomDeprecationWarning`, a `DeprecationWarning`,
+  saying what to use instead and when the old name goes. This is how a public name leaves Venom
+  from now on: deprecated for at least one minor release first.
+
 ## [0.0.24] - 2026-12-21
 
 ### Added
