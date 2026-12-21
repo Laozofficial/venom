@@ -11,6 +11,8 @@ read and patched:
 
 ## [Unreleased]
 
+## [0.0.25] - 2026-12-21
+
 ### Added
 
 - `venom.support.deprecation`: `@deprecated(since=..., removedIn=..., use=...)` for functions,
