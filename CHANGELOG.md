@@ -13,6 +13,16 @@ read and patched:
 
 ### Security
 
+- `X-Forwarded-For`, `-Host` and `-Proto` are believed only from a trusted proxy. Anyone could send
+  them before, so a visitor could choose their own `request.ip()` (getting around IP rate limits)
+  or the host in `request.root()` and `url().current()`. By default loopback and private networks
+  are trusted (nginx, Caddy, Docker); set `TRUSTED_PROXIES` to a list of addresses and ranges, `*`
+  or `none`. `request.ip()` reads `X-Forwarded-For` from the right, past every trusted proxy.
+- Session and XSRF cookies get the Secure flag on HTTPS requests when `secure` is left unset in
+  `config/session.py`. `true` or `false` still wins. Apps generated before this release set
+  `'secure': env('SESSION_SECURE_COOKIE', False)`; change it to `env('SESSION_SECURE_COOKIE')` for
+  the new default.
+
 - Sessions are never signed with an empty `APP_KEY`. Without a key, a signature is one anyone can
   compute, and with the `cookie` session driver a visitor could write their own session, logged-in
   user included. A missing key is now the same error encryption gives: run `venom key:generate`.

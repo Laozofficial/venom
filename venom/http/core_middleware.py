@@ -109,7 +109,7 @@ class VerifyCsrfToken(Middleware):
 
         sessions = Application.current().sessions
         cookies.queue("XSRF-TOKEN", session.token(), sessions.lifetime, path=sessions.path, domain=sessions.domain,
-                      secure=sessions.secure, httpOnly=False, sameSite=sessions.sameSite)
+                      secure=sessions.secureFor(request), httpOnly=False, sameSite=sessions.sameSite)
 
 
 class EncryptCookies(Middleware):

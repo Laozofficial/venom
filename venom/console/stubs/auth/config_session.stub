@@ -20,7 +20,8 @@ config = {
     'cookie': env('SESSION_COOKIE'),
     'path': '/',
     'domain': env('SESSION_DOMAIN'),
-    'secure': env('SESSION_SECURE_COOKIE', False),
+    # Unset: Secure on HTTPS requests, not on plain HTTP. true or false in .env always wins.
+    'secure': env('SESSION_SECURE_COOKIE'),
     'http_only': True,
     'same_site': 'lax',
 }

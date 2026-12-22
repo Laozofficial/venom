@@ -174,19 +174,39 @@ class Request:
         return auth[7:] if auth.lower().startswith("bearer ") else None
 
     def ip(this) -> str | None:
-        forwarded = this.header("x-forwarded-for")
-        if forwarded:
-            return forwarded.split(",")[0].strip()
+        """The visitor's address. X-Forwarded-For counts only from a trusted proxy (venom.http.proxies)."""
+        from venom.http.proxies import clientAddress
+
+        return clientAddress(this._peer(), this.header("x-forwarded-for"))
+
+    def _peer(this) -> str | None:
         client = this.scope.get("client")
         return client[0] if client else None
+
+    def _forwarded(this, name: str) -> str | None:
+        """An X-Forwarded-* header, or None when it did not come from a trusted proxy."""
+        from venom.http.proxies import isTrusted
+
+        value = this.headers.get(name)
+        if not value or not isTrusted(this._peer()):
+            return None
+        return value.split(",")[0].strip()
+
+    def scheme(this) -> str:
+        return (this._forwarded("x-forwarded-proto") or this.scope.get("scheme") or "http").lower()
+
+    def secure(this) -> bool:
+        """True when the visitor reached the app over HTTPS, directly or through a trusted proxy."""
+        return this.scheme() in ("https", "wss")
 
     def url(this) -> str:
         return this.path
 
     def root(this) -> str:
-        """Scheme and host of the request: https://example.com. Behind a proxy, X-Forwarded-Proto and -Host win."""
-        scheme = (this.headers.get("x-forwarded-proto") or this.scope.get("scheme") or "http").split(",")[0].strip()
-        host = (this.headers.get("x-forwarded-host") or this.headers.get("host") or "").split(",")[0].strip()
+        """Scheme and host of the request: https://example.com. Behind a trusted proxy, X-Forwarded-Proto
+        and -Host win; from anyone else they are ignored."""
+        scheme = this.scheme()
+        host = (this._forwarded("x-forwarded-host") or this.headers.get("host") or "").split(",")[0].strip()
         if not host:
             server = this.scope.get("server")
             if server:

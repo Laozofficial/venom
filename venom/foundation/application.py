@@ -486,7 +486,7 @@ class Application:
                 # Routes from routes/api.py speak JSON: errors, validation and auth failures included.
                 incoming.scope["venom.api"] = True
             request = Request(incoming.scope, body, incoming.path_params)
-            cookies = CookieJar(request, this._cookieDefaults())
+            cookies = CookieJar(request, this._cookieDefaults(request))
             terminable: list[Any] = []
             this._threadLimit.apply()
             with Context(request) as requestContext:
@@ -521,11 +521,11 @@ class Application:
 
         return endpoint
 
-    def _cookieDefaults(this) -> dict[str, Any]:
+    def _cookieDefaults(this, request: Any = None) -> dict[str, Any]:
         sessions = this.sessions
         if sessions is None:
             return {}
-        return {"path": sessions.path, "domain": sessions.domain, "secure": sessions.secure, "sameSite": sessions.sameSite}
+        return {"path": sessions.path, "domain": sessions.domain, "secure": sessions.secureFor(request), "sameSite": sessions.sameSite}
 
     def _bindAuth(this, request: Request, cookies: CookieJar, requestContext: Context) -> None:
         from venom_auth.manager import RequestAuth, manager
