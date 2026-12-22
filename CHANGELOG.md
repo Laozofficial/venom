@@ -19,6 +19,14 @@ read and patched:
   could lose counts, which let more requests past a rate limit than it allows, or both win the same `add()`.
 - An increment on the `file` and `array` caches keeps the exact expiry. Each one cut up to a second off it, so a busy
   rate limit window ended early.
+- A two-factor code sent twice at the same moment is accepted once. Both requests could get through before.
+- `increment()` and `add()` on the `database` cache are atomic: simultaneous requests could lose counts, or both win the
+  same `add()`. Two requests putting the same new key no longer fail with a duplicate key error.
+- `cache:table` gives the `cache` and `cache_locks` tables their primary key. It was missing, so `add()` and
+  `Cache.lock()` on the `database` cache could have several winners. Tables made earlier keep working, but need the key
+  for that guarantee: empty both tables, then add it in a migration with `table.primary('key')` on each.
+- A `file` session being saved can be read at the same time. The reader could find it empty, which logged the user out,
+  and on Windows either request could fail with "Permission denied".
 
 ## [0.0.30] - 2026-12-22
 
