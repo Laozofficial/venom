@@ -24,6 +24,9 @@ read and patched:
 - A two-factor code sent twice at the same moment is accepted once. Both requests could get through before.
 - `increment()` and `add()` on the `database` cache are atomic: simultaneous requests could lose counts, or both win the
   same `add()`. Two requests putting the same new key no longer fail with a duplicate key error.
+- `increment()` on the `redis` cache is atomic too. Whole numbers are now stored as plain text there; numbers written by
+  an earlier version are still read. Update every server that shares the Redis at the same time, as an earlier version
+  cannot read the new form.
 - `cache:table` gives the `cache` and `cache_locks` tables their primary key. It was missing, so `add()` and
   `Cache.lock()` on the `database` cache could have several winners. Tables made earlier keep working, but need the key
   for that guarantee: empty both tables, then add it in a migration with `table.primary('key')` on each.

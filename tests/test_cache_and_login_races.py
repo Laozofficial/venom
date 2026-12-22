@@ -115,6 +115,45 @@ def test_a_table_without_a_key_still_works(store, database):
     assert database.table("cache").count() == 2
 
 
+@pytest.fixture
+def redisStore():
+    """Runs when CACHE_TEST_REDIS_PORT names a Redis this test may write to."""
+    from venom.cache.stores import RedisStore
+    from venom.support.redis import RedisClient
+
+    if not os.environ.get("CACHE_TEST_REDIS_PORT"):
+        pytest.skip("no CACHE_TEST_REDIS_PORT")
+    client = RedisClient("127.0.0.1", int(os.environ["CACHE_TEST_REDIS_PORT"]))
+    client.delete("race_hits", "race_old", "race_flag", "race_float")
+    return RedisStore({"prefix": "race_"}, client)
+
+
+def test_every_redis_increment_counts(redisStore):
+    redisStore.put("hits", 0, 600)
+    assert together(12, lambda: [redisStore.increment("hits") for _ in range(50)]) == []
+    assert redisStore.get("hits") == 600 and redisStore.remainingSeconds("hits") > 500
+
+
+def test_redis_reads_numbers_written_by_an_earlier_version(redisStore):
+    import pickle
+
+    redisStore.client.set("race_old", pickle.dumps(5), ex=600)
+    assert redisStore.get("old") == 5 and redisStore.increment("old") == 6 and redisStore.increment("old", -2) == 4
+    assert redisStore.remainingSeconds("old") > 500
+    redisStore.put("flag", True, 60)
+    redisStore.put("float", 2.5, 60)
+    assert redisStore.get("flag") is True and redisStore.get("float") == 2.5
+
+
+def test_whole_numbers_and_the_rest_come_back_as_they_were():
+    from venom.cache.stores import _forRedis, _fromRedis
+
+    for value in (0, 7, -3, True, 2.5, "12", b"12", None, [1], {"a": 1}):
+        back = _fromRedis(_forRedis(value))
+        assert back == value and type(back) is type(value)
+    assert _forRedis(12) == b"12"
+
+
 def test_a_session_being_saved_is_never_empty(tmp_path):
     sessions = FileSessionStore(tmp_path / "sessions")
     data = {"user": 7, "filler": "x" * 20000}

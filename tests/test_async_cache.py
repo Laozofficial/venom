@@ -92,7 +92,7 @@ def test_the_redis_store_uses_redis_asyncio(monkeypatch):
     store = RedisStore({"prefix": "app_"}, RedisClient("127.0.0.1", 6399, password="secret", database=3))
     checkExercise(runAsync(lambda: exercise(Repository(store, "redis"))))
     names = {str(command[0]).upper() for command in server.commands}
-    assert {"GET", "SET", "EVAL", "TTL"} <= names
+    assert {"GET", "SET", "EVAL", "INCRBY"} <= names
     assert all(key.startswith(b"app_") for key in server.values)
     created = __import__("redis.asyncio", fromlist=["_"]).Redis.instances[0]
     assert created.options["db"] == 3 and created.options["password"] == "secret" and created.response_callbacks == {}

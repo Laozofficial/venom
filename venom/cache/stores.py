@@ -797,6 +797,18 @@ class _RedisLock(Lock):
 
 
 @awaitable
+def _forRedis(value: Any) -> bytes:
+    """Whole numbers are kept as plain text, which Redis can count on; everything else is pickled."""
+    return str(value).encode("ascii") if type(value) is int else _serialize(value)
+
+
+def _fromRedis(data: bytes) -> Any:
+    try:
+        return int(data)  # a pickle never reads as a number: it starts with a byte that is not a digit
+    except ValueError:
+        return _unserialize(data)
+
+
 class RedisStore(Store):
     def __init__(this, config: dict[str, Any], client: Any = None) -> None:
         from venom.support.redis import redisConnection
@@ -807,23 +819,25 @@ class RedisStore(Store):
 
     def get(this, key: str) -> Any:
         value = this.client.get(this.prefix + key)
-        return None if value is None else _unserialize(value)
+        return None if value is None else _fromRedis(value)
 
     def put(this, key: str, value: Any, seconds: int | None) -> bool:
-        return this.client.set(this.prefix + key, _serialize(value), ex=seconds)
+        return this.client.set(this.prefix + key, _forRedis(value), ex=seconds)
 
     def add(this, key: str, value: Any, seconds: int | None) -> bool:
-        return this.client.set(this.prefix + key, _serialize(value), ex=seconds, nx=True)
+        return this.client.set(this.prefix + key, _forRedis(value), ex=seconds, nx=True)
 
     def increment(this, key: str, amount: int = 1) -> int:
-        current = this.get(key)
-        if current is None:
-            this.put(key, amount, None)
-            return amount
-        value = int(current) + amount
-        ttl = this.client.ttl(this.prefix + key)
-        this.put(key, value, ttl if ttl > 0 else None)
-        return value
+        try:
+            return this.client.incrby(this.prefix + key, amount)  # one step on the server, and it keeps the expiry
+        except Exception as error:  # noqa: BLE001  (each client has its own error)
+            if "integer" not in str(error):
+                raise
+            # Not a plain number: a pickled one from before 0.0.31, or a float
+            value = int(this.get(key) or 0) + amount
+            ttl = this.client.ttl(this.prefix + key)
+            this.put(key, value, ttl if ttl > 0 else None)
+            return value
 
     def forget(this, key: str) -> bool:
         return this.client.delete(this.prefix + key) > 0
@@ -857,19 +871,19 @@ class RedisStore(Store):
         if redis is None:
             return await super()._getAsync(key)
         value = await redis.get(this.prefix + key)
-        return None if value is None else _unserialize(value)
+        return None if value is None else _fromRedis(value)
 
     async def _putAsync(this, key: str, value: Any, seconds: int | None) -> bool:
         redis = this.asyncRedis()
         if redis is None:
             return await super()._putAsync(key, value, seconds)
-        return await redis.set(this.prefix + key, _serialize(value), ex=seconds)
+        return await redis.set(this.prefix + key, _forRedis(value), ex=seconds)
 
     async def _addAsync(this, key: str, value: Any, seconds: int | None) -> bool:
         redis = this.asyncRedis()
         if redis is None:
             return await super()._addAsync(key, value, seconds)
-        return await redis.set(this.prefix + key, _serialize(value), ex=seconds, nx=True)
+        return await redis.set(this.prefix + key, _forRedis(value), ex=seconds, nx=True)
 
     async def _foreverAsync(this, key: str, value: Any) -> bool:
         return await this._putAsync(key, value, None)
@@ -878,14 +892,15 @@ class RedisStore(Store):
         redis = this.asyncRedis()
         if redis is None:
             return await super()._incrementAsync(key, amount)
-        current = await this._getAsync(key)
-        if current is None:
-            await this._putAsync(key, amount, None)
-            return amount
-        value = int(current) + amount
-        ttl = await redis.ttl(this.prefix + key)
-        await this._putAsync(key, value, ttl if ttl > 0 else None)
-        return value
+        try:
+            return await redis.incrby(this.prefix + key, amount)
+        except Exception as error:  # noqa: BLE001  (each client has its own error)
+            if "integer" not in str(error):
+                raise
+            value = int(await this._getAsync(key) or 0) + amount
+            ttl = await redis.ttl(this.prefix + key)
+            await this._putAsync(key, value, ttl if ttl > 0 else None)
+            return value
 
     async def _decrementAsync(this, key: str, amount: int = 1) -> int:
         return await this._incrementAsync(key, -amount)
