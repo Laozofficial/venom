@@ -4,12 +4,14 @@ from venomorm import Migration, Schema
 class {{ class }}(Migration):
     def up(this):
         with Schema.create('cache') as table:
-            table.string('key').primary()
+            table.string('key')
+            table.primary('key')
             table.mediumText('value')
             table.integer('expiration').nullable()
 
         with Schema.create('cache_locks') as table:
-            table.string('key').primary()
+            table.string('key')
+            table.primary('key')
             table.string('owner')
             table.integer('expiration')
 

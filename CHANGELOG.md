@@ -11,6 +11,8 @@ read and patched:
 
 ## [Unreleased]
 
+## [0.0.31] - 2026-12-22
+
 ### Fixed
 
 - The `file` cache works under simultaneous requests on Windows. Writing a key that another request was reading
@@ -21,6 +23,19 @@ read and patched:
   rate limit window ended early.
 - The rate limiter counts requests that arrive together on every cache. When a request counted before the one that
   created the counter, it set the count back to 1.
+- A two-factor code sent twice at the same moment is accepted once. Both requests could get through before.
+- `increment()` and `add()` on the `database` cache are atomic: simultaneous requests could lose counts, or both win the
+  same `add()`. Two requests putting the same new key no longer fail with a duplicate key error.
+- `increment()` on the `redis` cache is atomic too. Whole numbers are now stored as plain text there; numbers written by
+  an earlier version are still read. Update every server that shares the Redis at the same time, as an earlier version
+  cannot read the new form.
+- `cache:table` gives the `cache` and `cache_locks` tables their primary key. It was missing, so `add()` and
+  `Cache.lock()` on the `database` cache could have several winners. Tables made earlier keep working, but need the key
+  for that guarantee: empty both tables, then add it in a migration with `table.primary('key')` on each.
+- Two requests saving the same new `database` session no longer fail when the `sessions` table has its primary key, which
+  venom-orm leaves out before 0.0.14.
+- A `file` session being saved can be read at the same time. The reader could find it empty, which logged the user out,
+  and on Windows either request could fail with "Permission denied".
 
 ## [0.0.30] - 2026-12-22
 

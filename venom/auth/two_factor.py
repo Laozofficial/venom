@@ -202,7 +202,11 @@ class TwoFactorAuthenticatable:
             last = Cache.get(key)
             if last is not None and int(last) >= counter:
                 return False
-            Cache.put(key, counter, Totp.period * (Totp.window + 2))
+            seconds = Totp.period * (Totp.window + 2)
+            # Two requests with the same code can both get this far; add() lets only one of them through
+            if not Cache.add(f"{key}:{counter}", True, seconds):
+                return False
+            Cache.put(key, counter, seconds)
         except Exception:      # noqa: BLE001 - no cache configured: the code itself was still right
             pass
         return True

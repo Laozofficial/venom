@@ -14,6 +14,7 @@ from typing import Any
 from venom.http.cookies import Signer
 from venom.support.asynchronous import isAsync, runSync
 from venom.support.awaitable import awaitable, syncCode
+from venom.support.files import whenFree
 
 
 _sweeping = threading.Lock()
@@ -311,27 +312,33 @@ class FileSessionStore(SessionStore):
         path = this._path(identifier)
         if not path.is_file():
             return None
-        if path.stat().st_mtime < time.time() - this.lifetime * 60:
-            path.unlink(missing_ok=True)
-            return None
         try:
-            return json.loads(path.read_text(encoding="utf-8"))
-        except ValueError:
-            return None
+            if path.stat().st_mtime < time.time() - this.lifetime * 60:
+                whenFree(lambda: path.unlink(missing_ok=True))
+                return None
+            return json.loads(whenFree(lambda: path.read_text(encoding="utf-8")))
+        except (FileNotFoundError, ValueError):
+            return None  # another request logged out at this moment, or the file is not a session
 
     def write(this, identifier: str, data: dict[str, Any]) -> None:
         payload = json.dumps(data, default=str).encode("utf-8")
+        path = this._path(identifier)
+        # Written beside the session and then swapped in, so a request reading it never finds half a file
+        temporary = path.with_name(f"{path.name}.{secrets.token_hex(4)}.tmp")
         try:
-            with open(this._path(identifier), "wb") as file:
-                file.write(payload)
+            temporary.write_bytes(payload)
         except FileNotFoundError:
             # The folder is made on the first write, not asked about on every one
             this.folder.mkdir(parents=True, exist_ok=True)
-            with open(this._path(identifier), "wb") as file:
-                file.write(payload)
+            temporary.write_bytes(payload)
+        try:
+            whenFree(lambda: os.replace(temporary, path))
+        except OSError:
+            temporary.unlink(missing_ok=True)
+            raise
 
     def destroy(this, identifier: str) -> None:
-        this._path(identifier).unlink(missing_ok=True)
+        whenFree(lambda: this._path(identifier).unlink(missing_ok=True))
 
     def gc(this, lifetimeMinutes: int) -> None:
         if not this.folder.is_dir():
@@ -385,8 +392,13 @@ class DatabaseSessionStore(SessionStore):
                    "user_id": _userIdIn(data), "ip_address": _ip(this.request), "user_agent": _userAgent(this.request)}
         if this._query().where("id", identifier).exists():
             this._query().where("id", identifier).update(payload)
-        else:
+            return
+        try:
             this._query().insert({"id": identifier, **payload})
+        except Exception:  # noqa: BLE001  (another request of the same browser saved this session first)
+            if not this._query().where("id", identifier).exists():
+                raise
+            this._query().where("id", identifier).update(payload)
 
     def destroy(this, identifier: str) -> None:
         this._query().where("id", identifier).delete()

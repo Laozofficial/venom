@@ -19,6 +19,7 @@ from typing import Any, Callable, Iterator
 
 from venom.support.asynchronous import awaitCall, runSync
 from venom.support.awaitable import awaitable, syncCode
+from venom.support.files import whenFree
 
 
 @awaitable
@@ -376,21 +377,6 @@ _guardPrefix = ".guard-"
 _threadGuards = [threading.Lock() for _ in range(_guardCount)]
 
 
-def _whenFree(action: Callable[[], Any]) -> Any:
-    """Run a file operation. Windows refuses to replace, delete or open a file at the moment another
-    thread or process has it open, so there it is tried again for up to two seconds."""
-    if os.name != "nt":
-        return action()
-    deadline = time.monotonic() + 2
-    while True:
-        try:
-            return action()
-        except PermissionError:
-            if time.monotonic() >= deadline:
-                raise
-            time.sleep(0.001)
-
-
 @contextmanager
 def _alone(folder: Path, name: str) -> Iterator[None]:
     """One writer at a time for this name, among the threads of this process and among processes
@@ -450,7 +436,7 @@ class _FileLock(Lock):
     def _read(this) -> tuple[str, float | None] | None:
         path = this._path()
         try:
-            owner, _comma, expiry = _whenFree(lambda: path.read_text(encoding="utf-8")).partition(",")
+            owner, _comma, expiry = whenFree(lambda: path.read_text(encoding="utf-8")).partition(",")
         except OSError:
             return None
         return owner, (None if expiry in ("", "None") else float(expiry))
@@ -463,7 +449,7 @@ class _FileLock(Lock):
                 return False
             expiry = None if this.seconds <= 0 else now + this.seconds
             path = this._path()
-            _whenFree(lambda: path.write_text(f"{this.ownerToken},{expiry}", encoding="utf-8"))
+            whenFree(lambda: path.write_text(f"{this.ownerToken},{expiry}", encoding="utf-8"))
             return True
 
     def release(this) -> bool:
@@ -479,7 +465,7 @@ class _FileLock(Lock):
 
     def _remove(this) -> None:
         try:
-            _whenFree(this._path().unlink)
+            whenFree(this._path().unlink)
         except OSError:
             pass
 
@@ -508,7 +494,7 @@ class FileStore(Store):
     def _readEntry(this, key: str) -> tuple[Any, float | None] | None:
         path = this._path(key)
         try:
-            raw = _whenFree(path.read_bytes)
+            raw = whenFree(path.read_bytes)
         except OSError:
             return None
         try:
@@ -527,7 +513,7 @@ class FileStore(Store):
         temporary = path.with_name(path.name + f".{secrets.token_hex(4)}.tmp")
         temporary.write_bytes(header + b"\n" + _serialize(value))
         try:
-            _whenFree(lambda: os.replace(temporary, path))
+            whenFree(lambda: os.replace(temporary, path))
         except OSError:
             temporary.unlink(missing_ok=True)
             raise
@@ -578,7 +564,7 @@ class FileStore(Store):
     def forget(this, key: str) -> bool:
         with _alone(this.folder, key):
             try:
-                _whenFree(this._path(key).unlink)
+                whenFree(this._path(key).unlink)
                 return True
             except OSError:
                 return False
@@ -589,7 +575,7 @@ class FileStore(Store):
         for file in this.folder.rglob("*"):
             if file.is_file() and not file.name.startswith(_guardPrefix):
                 try:
-                    _whenFree(file.unlink)
+                    whenFree(file.unlink)
                 except OSError:
                     pass
         return True
@@ -665,24 +651,67 @@ class DatabaseStore(Store):
         row = this._query().where("key", this.prefix + key).first()
         if row is None:
             return None
-        if row["expiration"] is not None and int(row["expiration"]) <= time.time():
-            this.forget(key)
+        if _rowExpired(row):
+            # Only while it is still expired: another request may have written a new value since
+            this._query().where("key", this.prefix + key).where("expiration", "<=", int(time.time())).delete()
             return None
         return _decodeText(row["value"])
 
     def put(this, key: str, value: Any, seconds: int | None) -> bool:
-        expiry = None if seconds is None else int(time.time()) + seconds
-        encoded = _encodeText(value)
         fullKey = this.prefix + key
-        updated = this._query().where("key", fullKey).update({"value": encoded, "expiration": expiry})
-        if not updated:
-            this._query().insert({"key": fullKey, "value": encoded, "expiration": expiry})
+        written = {"value": _encodeText(value), "expiration": _wholeExpiry(seconds)}
+        # No upsert: a cache table made before 0.0.31 may have no primary key for it to use
+        if this._query().where("key", fullKey).update(written):
+            return True
+        if this._query().where("key", fullKey).lockForUpdate().first() is not None:
+            return True  # MySQL answers 0 for a row that already held exactly this
+        if not this._insertOrRevive(fullKey, value, seconds):
+            this._query().where("key", fullKey).update(written)  # another request inserted it first
         return True
 
     def add(this, key: str, value: Any, seconds: int | None) -> bool:
         if this.get(key) is not None:
             return False
-        return this.put(key, value, seconds)
+        return this._insertOrRevive(this.prefix + key, value, seconds)
+
+    def _insertOrRevive(this, fullKey: str, value: Any, seconds: int | None) -> bool:
+        """Write the row when there is none, or when the one there has expired. The database lets one
+        request win: the primary key refuses a second insert, and the expired row is updated once."""
+        written = {"value": _encodeText(value), "expiration": _wholeExpiry(seconds)}
+        connection = this.connection()
+
+        def insert() -> None:
+            connection.table(this.table).insert({"key": fullKey, **written})
+
+        try:
+            if connection.transactionLevel():
+                connection.transaction(insert)  # a savepoint, so a refused insert leaves the app's transaction usable
+            else:
+                insert()
+            return True
+        except Exception:  # noqa: BLE001  (each driver has its own error for a duplicate key)
+            if this._query().where("key", fullKey).where("expiration", "<=", int(time.time())).update(written):
+                return True
+            if this._query().where("key", fullKey).lockForUpdate().first() is None:
+                raise  # not a duplicate: something else is wrong with the table
+            return False
+
+    def increment(this, key: str, amount: int = 1) -> int:
+        fullKey = this.prefix + key
+        while True:
+            # The locking read sees the newest row, also inside a transaction that began earlier
+            row = this._query().where("key", fullKey).lockForUpdate().first()
+            if row is None or _rowExpired(row):
+                if this._insertOrRevive(fullKey, amount, None):
+                    return amount
+                continue
+            current = int(_decodeText(row["value"]) or 0)
+            if not amount:
+                return current
+            # Written only if nobody changed the value since it was read; otherwise read it again
+            if this._query().where("key", fullKey).where("value", row["value"]) \
+                    .update({"value": _encodeText(current + amount)}):
+                return current + amount
 
     def forget(this, key: str) -> bool:
         return this._query().where("key", this.prefix + key).delete() > 0
@@ -699,6 +728,14 @@ class DatabaseStore(Store):
 
     def lock(this, name: str, seconds: int = 0, owner: str | None = None) -> Lock:
         return _DatabaseLock(this, name, seconds, owner)
+
+
+def _wholeExpiry(seconds: int | None) -> int | None:
+    return None if seconds is None else int(time.time()) + seconds
+
+
+def _rowExpired(row: dict[str, Any]) -> bool:
+    return row["expiration"] is not None and int(row["expiration"]) <= time.time()
 
 
 def _encodeText(value: Any) -> str:
@@ -760,6 +797,18 @@ class _RedisLock(Lock):
 
 
 @awaitable
+def _forRedis(value: Any) -> bytes:
+    """Whole numbers are kept as plain text, which Redis can count on; everything else is pickled."""
+    return str(value).encode("ascii") if type(value) is int else _serialize(value)
+
+
+def _fromRedis(data: bytes) -> Any:
+    try:
+        return int(data)  # a pickle never reads as a number: it starts with a byte that is not a digit
+    except ValueError:
+        return _unserialize(data)
+
+
 class RedisStore(Store):
     def __init__(this, config: dict[str, Any], client: Any = None) -> None:
         from venom.support.redis import redisConnection
@@ -770,23 +819,25 @@ class RedisStore(Store):
 
     def get(this, key: str) -> Any:
         value = this.client.get(this.prefix + key)
-        return None if value is None else _unserialize(value)
+        return None if value is None else _fromRedis(value)
 
     def put(this, key: str, value: Any, seconds: int | None) -> bool:
-        return this.client.set(this.prefix + key, _serialize(value), ex=seconds)
+        return this.client.set(this.prefix + key, _forRedis(value), ex=seconds)
 
     def add(this, key: str, value: Any, seconds: int | None) -> bool:
-        return this.client.set(this.prefix + key, _serialize(value), ex=seconds, nx=True)
+        return this.client.set(this.prefix + key, _forRedis(value), ex=seconds, nx=True)
 
     def increment(this, key: str, amount: int = 1) -> int:
-        current = this.get(key)
-        if current is None:
-            this.put(key, amount, None)
-            return amount
-        value = int(current) + amount
-        ttl = this.client.ttl(this.prefix + key)
-        this.put(key, value, ttl if ttl > 0 else None)
-        return value
+        try:
+            return this.client.incrby(this.prefix + key, amount)  # one step on the server, and it keeps the expiry
+        except Exception as error:  # noqa: BLE001  (each client has its own error)
+            if "integer" not in str(error):
+                raise
+            # Not a plain number: a pickled one from before 0.0.31, or a float
+            value = int(this.get(key) or 0) + amount
+            ttl = this.client.ttl(this.prefix + key)
+            this.put(key, value, ttl if ttl > 0 else None)
+            return value
 
     def forget(this, key: str) -> bool:
         return this.client.delete(this.prefix + key) > 0
@@ -820,19 +871,19 @@ class RedisStore(Store):
         if redis is None:
             return await super()._getAsync(key)
         value = await redis.get(this.prefix + key)
-        return None if value is None else _unserialize(value)
+        return None if value is None else _fromRedis(value)
 
     async def _putAsync(this, key: str, value: Any, seconds: int | None) -> bool:
         redis = this.asyncRedis()
         if redis is None:
             return await super()._putAsync(key, value, seconds)
-        return await redis.set(this.prefix + key, _serialize(value), ex=seconds)
+        return await redis.set(this.prefix + key, _forRedis(value), ex=seconds)
 
     async def _addAsync(this, key: str, value: Any, seconds: int | None) -> bool:
         redis = this.asyncRedis()
         if redis is None:
             return await super()._addAsync(key, value, seconds)
-        return await redis.set(this.prefix + key, _serialize(value), ex=seconds, nx=True)
+        return await redis.set(this.prefix + key, _forRedis(value), ex=seconds, nx=True)
 
     async def _foreverAsync(this, key: str, value: Any) -> bool:
         return await this._putAsync(key, value, None)
@@ -841,14 +892,15 @@ class RedisStore(Store):
         redis = this.asyncRedis()
         if redis is None:
             return await super()._incrementAsync(key, amount)
-        current = await this._getAsync(key)
-        if current is None:
-            await this._putAsync(key, amount, None)
-            return amount
-        value = int(current) + amount
-        ttl = await redis.ttl(this.prefix + key)
-        await this._putAsync(key, value, ttl if ttl > 0 else None)
-        return value
+        try:
+            return await redis.incrby(this.prefix + key, amount)
+        except Exception as error:  # noqa: BLE001  (each client has its own error)
+            if "integer" not in str(error):
+                raise
+            value = int(await this._getAsync(key) or 0) + amount
+            ttl = await redis.ttl(this.prefix + key)
+            await this._putAsync(key, value, ttl if ttl > 0 else None)
+            return value
 
     async def _decrementAsync(this, key: str, amount: int = 1) -> int:
         return await this._incrementAsync(key, -amount)
