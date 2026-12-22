@@ -18,6 +18,7 @@ from typing import Any, Callable
 from starlette.responses import JSONResponse, Response
 
 from venom.http.exceptions import HttpException
+from venom.support.asynchronous import runSync
 from venom.support.awaitable import awaitable
 
 
@@ -116,7 +117,9 @@ class RateLimiter:
         store.add(hashed + ":timer", int(time.time()) + decaySeconds, decaySeconds)
         added = store.add(hashed, 0, decaySeconds)
         hits = store.increment(hashed)
-        if not added and hits == 1:
+        if not added and hits == 1 and store.getStore().remainingSeconds(hashed) is None:
+            # The counter expired after add() saw it, and the increment made a new one that never ends.
+            # With an expiry it is the shared counter, and writing 1 would erase what others counted
             store.put(hashed, 1, decaySeconds)
         return hits
 
@@ -185,7 +188,7 @@ class RateLimiter:
         await store._addAsync(hashed + ":timer", int(time.time()) + decaySeconds, decaySeconds)
         added = await store._addAsync(hashed, 0, decaySeconds)
         hits = await store._incrementAsync(hashed)
-        if not added and hits == 1:
+        if not added and hits == 1 and await runSync(store.getStore().remainingSeconds, hashed) is None:
             await store._putAsync(hashed, 1, decaySeconds)
         return hits
 

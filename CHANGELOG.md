@@ -19,6 +19,8 @@ read and patched:
   could lose counts, which let more requests past a rate limit than it allows, or both win the same `add()`.
 - An increment on the `file` and `array` caches keeps the exact expiry. Each one cut up to a second off it, so a busy
   rate limit window ended early.
+- The rate limiter counts requests that arrive together on every cache. When a request counted before the one that
+  created the counter, it set the count back to 1.
 
 ## [0.0.30] - 2026-12-22
 
