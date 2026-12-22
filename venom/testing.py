@@ -381,13 +381,13 @@ class RefreshDatabase:
     """Mix into a TestCase so every test starts on a freshly migrated database, like Laravel's trait:
 
         class PostTest(TestCase, RefreshDatabase):
-            seed = True   # also run DatabaseSeeder
+            shouldSeed = True   # also run DatabaseSeeder
 
     Unless the environment names another, the database is in-memory SQLite (Laravel's phpunit.xml
     default), so tests never touch database/database.sqlite.
     """
 
-    seed: bool = False
+    shouldSeed: bool = False
 
 
 class DatabaseMigrations(RefreshDatabase):
@@ -728,6 +728,15 @@ class TestCase(unittest.TestCase):
     # Environment for the tests, like the <env> lines of Laravel's phpunit.xml. Values already set win.
     environment: dict[str, str] = {}
 
+    def __init_subclass__(cls, **options: Any) -> None:
+        """`seed = True` is the older name of `shouldSeed = True`. It hid the seed() method, so the class
+        keeps the answer under the new name and gets the method back."""
+        super().__init_subclass__(**options)
+        asked = getattr(cls, "seed", None)
+        if isinstance(asked, bool):
+            setattr(cls, "shouldSeed", asked)
+            setattr(cls, "seed", TestCase.seed)
+
     def setUp(this) -> None:
         super().setUp()
         import os
@@ -812,8 +821,7 @@ class TestCase(unittest.TestCase):
 
         if os.environ.get("APP_ENV") == "production":
             raise RuntimeError("RefreshDatabase drops every table, so it will not run with APP_ENV=production.")
-        # `seed = True` on the class asks for seeding; the inherited seed() method does not.
-        Database.refresher().refresh(this.app, getattr(this, "seed", False) is True)
+        Database.refresher().refresh(this.app, bool(getattr(this, "shouldSeed", False)))
 
     def _beginDatabaseTransactions(this) -> None:
         from venom.database.raw import DB
@@ -1035,6 +1043,9 @@ class TestCase(unittest.TestCase):
     # Auth -------------------------------------------------------------------------------------------------
 
     def _loggedInId(this, guard: str | None) -> Any:
+        acting = this.app.actingUsers.get(guard or this.app.actingGuard)
+        if acting is not None:
+            return acting.getAuthIdentifier()
         prefix = f"login_{guard}_" if guard else "login_"
         for key, value in this._readSession().items():
             if key.startswith(prefix):
@@ -1167,13 +1178,20 @@ class TestCase(unittest.TestCase):
         this._setCookie(this.app.sessions.cookieName, this.app.sessions.cookieValue(session))
 
     def actingAs(this, user: Any, guard: str | None = None) -> "TestCase":
-        """Log a user in for the requests that follow, through the session cookie."""
+        """Log a user in for the requests that follow. A session guard logs in through the session cookie.
+        A guard that keeps no session, such as sanctum, jwt or passport, is given the user in each request."""
+        from venom_auth.guards import StatefulGuard
         from venom_auth.manager import manager
 
         session = this._testSession()
-        scope = manager.forRequest(None, session, None)
-        scope.guard(guard).login(user)
-        this._saveTestSession(session)
+        chosen = manager.forRequest(None, session, None).guard(guard)
+        if isinstance(chosen, StatefulGuard):
+            chosen.login(user)
+            this._saveTestSession(session)
+            this.app.actingGuard = None
+        else:
+            this.app.actingUsers[chosen.name] = user
+            this.app.actingGuard = chosen.name
         return this
 
     def be(this, user: Any, guard: str | None = None) -> "TestCase":

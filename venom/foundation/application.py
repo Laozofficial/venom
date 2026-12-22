@@ -60,6 +60,9 @@ class Application:
         this.booted = False
         this.middleware = MiddlewareRegistry()
         this.sessions: Any = None
+        # TestCase.actingAs(user, 'api'): who each guard that keeps no session answers with, and which came last
+        this.actingUsers: dict[str, Any] = {}
+        this.actingGuard: str | None = None
         this._pipelines: dict[int, Pipeline] = {}
         this._threadedPreparation: dict[int, bool] = {}
         this._threadLimit = ThreadLimit(None)
@@ -530,7 +533,12 @@ class Application:
     def _bindAuth(this, request: Request, cookies: CookieJar, requestContext: Context) -> None:
         from venom_auth.manager import RequestAuth, manager
 
-        requestContext.set("auth", RequestAuth(manager, request, None, cookies))
+        scope = RequestAuth(manager, request, None, cookies)
+        for guardName, user in this.actingUsers.items():
+            scope.guard(guardName).setUser(user)
+        if this.actingGuard is not None:
+            scope.shouldUse(this.actingGuard)
+        requestContext.set("auth", scope)
 
     def _handle(this, route: RouteDefinition, request: Request, terminable: list[Any] | None = None) -> Any:
         """Inside the thread pool: middleware, then the action."""

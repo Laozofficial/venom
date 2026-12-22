@@ -11,6 +11,19 @@ read and patched:
 
 ## [Unreleased]
 
+## [0.0.30] - 2026-12-22
+
+### Changed
+
+- `shouldSeed = True` on a test class runs `DatabaseSeeder` with `RefreshDatabase`. It was called `seed`, which clashed
+  with the `seed()` method, so a type checker rejected every class using both `TestCase` and `RefreshDatabase`.
+  `seed = True` still works when the tests run.
+
+### Fixed
+
+- `this.actingAs(user, 'api')` works with guards that keep no session. With `sanctum` it crashed with "'SanctumGuard'
+  object has no attribute 'login'", and with `jwt` the requests that followed were refused with a 401.
+
 ## [0.0.29] - 2026-12-22
 
 ### Added
