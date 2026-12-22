@@ -13,8 +13,9 @@ import pickle
 import secrets
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from venom.support.asynchronous import awaitCall, runSync
 from venom.support.awaitable import awaitable, syncCode
@@ -339,6 +340,18 @@ class ArrayStore(_AnswersInPlace, Store):
         this.items[key] = (_serialize(value) if this.serializes else value, _expiryFrom(seconds))
         return True
 
+    def add(this, key: str, value: Any, seconds: int | None) -> bool:
+        with this.lockGuard:
+            return super().add(key, value, seconds)
+
+    def increment(this, key: str, amount: int = 1) -> int:
+        with this.lockGuard:
+            value = int(this.get(key) or 0) + amount
+            entry = this.items.get(key)
+            # The exact expiry is kept: rounding what is left to whole seconds would end it early
+            this.items[key] = (_serialize(value) if this.serializes else value, entry[1] if entry else None)
+            return value
+
     def forget(this, key: str) -> bool:
         return this.items.pop(key, None) is not None
 
@@ -358,6 +371,74 @@ class ArrayStore(_AnswersInPlace, Store):
 
 # File ---------------------------------------------------------------------------------------------------
 
+_guardCount = 64
+_guardPrefix = ".guard-"
+_threadGuards = [threading.Lock() for _ in range(_guardCount)]
+
+
+def _whenFree(action: Callable[[], Any]) -> Any:
+    """Run a file operation. Windows refuses to replace, delete or open a file at the moment another
+    thread or process has it open, so there it is tried again for up to two seconds."""
+    if os.name != "nt":
+        return action()
+    deadline = time.monotonic() + 2
+    while True:
+        try:
+            return action()
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.001)
+
+
+@contextmanager
+def _alone(folder: Path, name: str) -> Iterator[None]:
+    """One writer at a time for this name, among the threads of this process and among processes
+    sharing the folder. Names share a small set of guard files, which are never deleted. The holder
+    must not ask for a second guard."""
+    number = int(hashlib.sha1(name.encode("utf-8")).hexdigest()[:8], 16) % _guardCount
+    with _threadGuards[number]:
+        folder.mkdir(parents=True, exist_ok=True)
+        handle = os.open(str(folder / f"{_guardPrefix}{number}"), os.O_CREAT | os.O_RDWR)
+        try:
+            _lockFile(handle)
+            yield
+        finally:
+            _unlockFile(handle)
+            os.close(handle)
+
+
+def _lockFile(handle: int) -> None:
+    if os.name == "nt":
+        import msvcrt
+
+        while True:
+            try:
+                msvcrt.locking(handle, msvcrt.LK_NBLCK, 1)
+                return
+            except PermissionError:
+                time.sleep(0.001)
+            except OSError:
+                return  # a drive without locks: the threads of this process still take turns
+    import fcntl
+
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+    except OSError:
+        pass  # a file system without locks: the threads of this process still take turns
+
+
+def _unlockFile(handle: int) -> None:
+    if os.name == "nt":
+        import msvcrt
+
+        try:
+            msvcrt.locking(handle, msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
+    # Elsewhere closing the file releases it
+
+
 class _FileLock(Lock):
     def __init__(this, store: "FileStore", name: str, seconds: int, owner: str | None = None) -> None:
         super().__init__(name, seconds, owner)
@@ -369,42 +450,36 @@ class _FileLock(Lock):
     def _read(this) -> tuple[str, float | None] | None:
         path = this._path()
         try:
-            owner, _comma, expiry = path.read_text(encoding="utf-8").partition(",")
+            owner, _comma, expiry = _whenFree(lambda: path.read_text(encoding="utf-8")).partition(",")
         except OSError:
             return None
         return owner, (None if expiry in ("", "None") else float(expiry))
 
     def acquire(this) -> bool:
-        this.store.lockFolder.mkdir(parents=True, exist_ok=True)
-        path = this._path()
-        now = time.time()
-        expiry = None if this.seconds <= 0 else now + this.seconds
-        payload = f"{this.ownerToken},{expiry}"
-        for _attempt in range(2):
-            try:
-                handle = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            except FileExistsError:
-                current = this._read()
-                if current is None:
-                    continue
-                if current[0] == this.ownerToken or (current[1] is not None and current[1] <= now):
-                    path.write_text(payload, encoding="utf-8")
-                    return True
+        with _alone(this.store.lockFolder, this.name):
+            now = time.time()
+            current = this._read()
+            if current is not None and current[0] != this.ownerToken and (current[1] is None or current[1] > now):
                 return False
-            with os.fdopen(handle, "w", encoding="utf-8") as file:
-                file.write(payload)
+            expiry = None if this.seconds <= 0 else now + this.seconds
+            path = this._path()
+            _whenFree(lambda: path.write_text(f"{this.ownerToken},{expiry}", encoding="utf-8"))
             return True
-        return False
 
     def release(this) -> bool:
-        if this.isOwnedByCurrentProcess():
-            this.forceRelease()
-            return True
-        return False
+        with _alone(this.store.lockFolder, this.name):
+            if this.isOwnedByCurrentProcess():
+                this._remove()
+                return True
+            return False
 
     def forceRelease(this) -> None:
+        with _alone(this.store.lockFolder, this.name):
+            this._remove()
+
+    def _remove(this) -> None:
         try:
-            this._path().unlink()
+            _whenFree(this._path().unlink)
         except OSError:
             pass
 
@@ -433,7 +508,7 @@ class FileStore(Store):
     def _readEntry(this, key: str) -> tuple[Any, float | None] | None:
         path = this._path(key)
         try:
-            raw = path.read_bytes()
+            raw = _whenFree(path.read_bytes)
         except OSError:
             return None
         try:
@@ -442,46 +517,79 @@ class FileStore(Store):
         except ValueError:
             return None
         if expiry is not None and expiry <= time.time():
-            try:
-                path.unlink()
-            except OSError:
-                pass
             return None
         return _unserialize(payload), expiry
 
-    def get(this, key: str) -> Any:
-        entry = this._readEntry(key)
-        return None if entry is None else entry[0]
-
-    def put(this, key: str, value: Any, seconds: int | None) -> bool:
+    def _writeEntry(this, key: str, value: Any, expiry: float | None) -> None:
         path = this._path(key)
         path.parent.mkdir(parents=True, exist_ok=True)
-        expiry = _expiryFrom(seconds)
         header = b"forever" if expiry is None else repr(expiry).encode()
         temporary = path.with_name(path.name + f".{secrets.token_hex(4)}.tmp")
         temporary.write_bytes(header + b"\n" + _serialize(value))
-        os.replace(temporary, path)
+        try:
+            _whenFree(lambda: os.replace(temporary, path))
+        except OSError:
+            temporary.unlink(missing_ok=True)
+            raise
         if this.permission:
             try:
                 os.chmod(path, int(str(this.permission), 8))
             except OSError:
                 pass
+
+    def get(this, key: str) -> Any:
+        entry = this._readEntry(key)
+        if entry is None:
+            this._removeExpired(key)
+            return None
+        return entry[0]
+
+    def _removeExpired(this, key: str) -> None:
+        if not this._path(key).exists():
+            return
+        with _alone(this.folder, key):
+            # Read again now that nobody else can write: a new value may have arrived since
+            if this._readEntry(key) is None:
+                try:
+                    this._path(key).unlink()
+                except OSError:
+                    pass
+
+    def put(this, key: str, value: Any, seconds: int | None) -> bool:
+        with _alone(this.folder, key):
+            this._writeEntry(key, value, _expiryFrom(seconds))
         return True
 
+    def add(this, key: str, value: Any, seconds: int | None) -> bool:
+        with _alone(this.folder, key):
+            if this._readEntry(key) is not None:
+                return False
+            this._writeEntry(key, value, _expiryFrom(seconds))
+        return True
+
+    def increment(this, key: str, amount: int = 1) -> int:
+        with _alone(this.folder, key):
+            current, expiry = this._readEntry(key) or (0, None)
+            value = int(current or 0) + amount
+            # The exact expiry is kept: rounding what is left to whole seconds would end it early
+            this._writeEntry(key, value, expiry)
+        return value
+
     def forget(this, key: str) -> bool:
-        try:
-            this._path(key).unlink()
-            return True
-        except OSError:
-            return False
+        with _alone(this.folder, key):
+            try:
+                _whenFree(this._path(key).unlink)
+                return True
+            except OSError:
+                return False
 
     def flush(this) -> bool:
         if not this.folder.is_dir():
             return True
         for file in this.folder.rglob("*"):
-            if file.is_file():
+            if file.is_file() and not file.name.startswith(_guardPrefix):
                 try:
-                    file.unlink()
+                    _whenFree(file.unlink)
                 except OSError:
                     pass
         return True
