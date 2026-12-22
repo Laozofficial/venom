@@ -732,6 +732,10 @@ class TestCase(unittest.TestCase):
         super().setUp()
         import os
 
+        from venom.foundation.application import Application
+
+        # CSRF checks are skipped for tests only while a test runner is active (see VerifyCsrfToken)
+        Application.runningUnitTests = True
         defaults = {"APP_ENV": "testing", **this.environment}
         if isinstance(this, RefreshDatabase):
             defaults = {"DB_CONNECTION": "sqlite", "DB_DATABASE": ":memory:", **defaults}

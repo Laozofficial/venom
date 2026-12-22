@@ -164,6 +164,12 @@ class Signer:
         return f"{value}.{this.signature(value)}"
 
     def signature(this, value: str) -> str:
+        if not this.key:
+            # A signature under an empty key is one anyone can compute: with the cookie session
+            # driver that would let a visitor write their own session, logged-in user included.
+            from venom.encryption import EncryptException
+
+            raise EncryptException("No application encryption key has been specified. Run `venom key:generate`.")
         return hmac.new(this.key, value.encode("utf-8"), hashlib.sha256).hexdigest()
 
     def unsign(this, signed: str | None) -> str | None:

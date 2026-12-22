@@ -10,6 +10,15 @@ from venom.http.exceptions import TokenMismatchException
 from venom.http.middleware import Middleware
 
 
+def testRunnerIsActive() -> bool:
+    """True while pytest, or Venom's own TestCase, is running in this process."""
+    import sys
+
+    from venom.foundation.application import Application
+
+    return "pytest" in sys.modules or getattr(Application, "runningUnitTests", False)
+
+
 class StartSession(Middleware):
     """Load the session named by the cookie before the route, save it and set the cookie after.
 
@@ -58,10 +67,12 @@ class VerifyCsrfToken(Middleware):
         raise TokenMismatchException()
 
     def runningUnitTests(this) -> bool:
-        """Laravel skips CSRF checks under phpunit; Venom skips them when APP_ENV is testing."""
+        """Laravel skips CSRF checks only when phpunit runs with APP_ENV=testing. Venom does the same:
+        APP_ENV=testing and a test runner in this process. A server left on APP_ENV=testing by
+        mistake still checks every token."""
         from venom.support.config import config
 
-        return str(config("app.env")) == "testing"
+        return str(config("app.env")) == "testing" and testRunnerIsActive()
 
     def isReading(this, request: Any) -> bool:
         return request.method in ("HEAD", "GET", "OPTIONS")
@@ -78,7 +89,8 @@ class VerifyCsrfToken(Middleware):
 
         session = context().get("session")
         if session is None:
-            return True
+            # No session means no token to compare with: refuse rather than let the request through
+            return False
         token = this.getTokenFromRequest(request)
         return bool(token) and hmac.compare_digest(str(session.token()), str(token))
 
