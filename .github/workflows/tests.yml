@@ -26,3 +26,15 @@ jobs:
           pip install "git+https://github.com/Laozofficial/venom-console@${{ github.base_ref || github.ref_name }}" "git+https://github.com/Laozofficial/venom-orm@${{ github.base_ref || github.ref_name }}" "git+https://github.com/Laozofficial/venom-fang@${{ github.base_ref || github.ref_name }}" "git+https://github.com/Laozofficial/venom-auth@${{ github.base_ref || github.ref_name }}" "git+https://github.com/Laozofficial/venom-validator@${{ github.base_ref || github.ref_name }}"
           pip install -e ".[dev]"
       - run: pytest -q
+
+  # Type checks what apps see: tests/typing holds code that must check clean, such as a guard that aborts.
+  types:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: |
+          pip install -e . pyright
+          cd tests/typing && pyright --pythonpath "$(which python)"

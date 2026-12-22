@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, NoReturn
 
 STATUS_TEXTS = {
     400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed",
@@ -36,7 +36,8 @@ class InvalidSignatureException(HttpException):
         super().__init__(403, message)
 
 
-def abort(status: int, message: str | None = None, headers: dict[str, str] | None = None) -> Any:
+# NoReturn, so a type checker knows a guard that aborts ends there and narrows what follows
+def abort(status: int, message: str | None = None, headers: dict[str, str] | None = None) -> NoReturn:
     raise HttpException(status, message, headers)
 
 
