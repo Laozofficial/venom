@@ -483,7 +483,7 @@ def dump(*values: Any) -> Any:
     return values[0] if values else None
 
 
-def dd(*values: Any) -> Any:
+def dd(*values: Any) -> NoReturn:
     """Dump the values and stop. In a request the response shows them; elsewhere the process exits."""
     from venom.foundation.context import context
 

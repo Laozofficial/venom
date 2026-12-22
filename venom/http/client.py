@@ -29,7 +29,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, NoReturn
 from venom.support.awaitable import awaitable
 
 
@@ -1041,7 +1041,7 @@ class Factory:
 
     @staticmethod
     def failedConnection(message: str | None = None) -> Callable[[Request], Any]:
-        def raiseIt(request: Request) -> Any:
+        def raiseIt(request: Request) -> NoReturn:
             raise ConnectionException(message or f"Connection to [{request.url()}] failed.")
 
         return raiseIt

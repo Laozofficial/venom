@@ -16,7 +16,9 @@ read and patched:
 - `abort()` is typed `NoReturn` instead of `Any`, so a type checker knows a guard that aborts ends there.
   `if code is None: abort(422)` now narrows `code`, and Pyright and Pylance stop reporting
   `"update" is not a known attribute of "None"` on correct code. `abortIf` and `abortUnless` still return `None`.
-  No change at runtime. CI now runs Pyright over `tests/typing` to keep it that way.
+  No change at runtime.
+- `dd()` and `Benchmark.dd()` had the same mistake and are typed `NoReturn` too. A test now reads the whole framework
+  for functions that always raise but are typed as if they return, and CI runs Pyright over `tests/typing`.
 
 ## [0.0.27] - 2026-12-22
 
