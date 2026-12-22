@@ -506,7 +506,9 @@ class SessionManager:
         this.cookieName = settings.get("cookie") or f"{_slug(appName)}_session"
         this.path = settings.get("path", "/")
         this.domain = settings.get("domain")
-        this.secure = bool(settings.get("secure", False))
+        # None (the default) means: secure when the request came over HTTPS. True or False always win.
+        secure = settings.get("secure")
+        this.secure = None if secure is None or str(secure).lower() in ("", "auto", "null") else bool(secure)
         this.httpOnly = bool(settings.get("http_only", True))
         this.sameSite = settings.get("same_site", "lax")
         this.lottery = settings.get("lottery", [2, 100])
@@ -593,12 +595,12 @@ class SessionManager:
         """Save the session and queue its cookie, whether or not the action returned."""
         this._rememberPreviousUrl(request, session)
         session.save()
-        this._queueCookie(session)
+        this._queueCookie(session, request)
 
     async def finishRequestAsync(this, request: Any, session: Session) -> None:
         this._rememberPreviousUrl(request, session)
         await session._saveAsync()
-        this._queueCookie(session)
+        this._queueCookie(session, request)
 
     def _makeCurrent(this, session: Session) -> None:
         from venom.foundation.context import context
@@ -614,13 +616,21 @@ class SessionManager:
         if request.isMethod("GET") and not request.ajax() and not request.wantsJson():
             session.setPreviousUrl(request.fullUrl())
 
-    def _queueCookie(this, session: Session) -> None:
+    def secureFor(this, request: Any) -> bool:
+        """Whether this request's session cookies get the Secure flag: the `secure` setting when it is
+        set, else whether the visitor is on HTTPS (through a trusted proxy counts)."""
+        if this.secure is not None:
+            return this.secure
+        return bool(request is not None and hasattr(request, "secure") and request.secure())
+
+    def _queueCookie(this, session: Session, request: Any = None) -> None:
         from venom.foundation.context import context
 
         cookies = context().get("cookies")
         if cookies is not None:
             cookies.queue(this.cookieName, this.cookieValue(session), None if this.expireOnClose else this.lifetime,
-                          path=this.path, domain=this.domain, secure=this.secure, httpOnly=this.httpOnly, sameSite=this.sameSite)
+                          path=this.path, domain=this.domain, secure=this.secureFor(request), httpOnly=this.httpOnly,
+                          sameSite=this.sameSite)
 
     def cookieValue(this, session: Session) -> str:
         store = session.store
