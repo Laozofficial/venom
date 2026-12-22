@@ -11,6 +11,8 @@ read and patched:
 
 ## [Unreleased]
 
+## [0.0.28] - 2026-12-22
+
 ### Fixed
 
 - `abort()` is typed `NoReturn` instead of `Any`, so a type checker knows a guard that aborts ends there.
