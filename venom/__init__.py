@@ -6,10 +6,11 @@ the app chose, under that ORM's own name (`from venomorm import Model`), so any 
 its place (docs/design.md, section 16).
 """
 
+# venom_validator has a Password rule too; `from venom import Password` is the reset broker from
+# venom_auth, as the docs say, and the rule is imported from venom_validator
 from venom_validator import (
     ImplicitRule,
     MessageBag,
-    Password,
     Rule,
     UploadedFile,
     ValidationException,
@@ -196,7 +197,7 @@ def __getattr__(name: str):
 __version__ = "0.0.26"
 
 __all__ = [
-    "FormRequest", "ImplicitRule", "MessageBag", "Password", "Rule", "UploadedFile", "ValidationException",
+    "FormRequest", "ImplicitRule", "MessageBag", "Rule", "UploadedFile", "ValidationException",
     "ValidationRule", "Validator", "validator",
     "Address", "Attachment", "Content", "Envelope", "Headers", "Log", "Mail", "Mailable",
     "Dispatchable", "Event", "ShouldBeUnique", "ShouldBroadcast", "ShouldBroadcastNow", "ShouldQueue", "event",
