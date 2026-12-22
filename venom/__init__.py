@@ -194,7 +194,7 @@ def __getattr__(name: str):
     raise AttributeError(f"module 'venom' has no attribute {name!r}")
 
 
-__version__ = "0.0.26"
+__version__ = "0.0.27"
 
 __all__ = [
     "FormRequest", "ImplicitRule", "MessageBag", "Rule", "UploadedFile", "ValidationException",
