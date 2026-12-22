@@ -11,6 +11,8 @@ read and patched:
 
 ## [Unreleased]
 
+## [0.0.29] - 2026-12-22
+
 ### Added
 
 - `user.twoFactorCodeWasUsed(code)`: whether a two-factor code was refused only because it was used already.
