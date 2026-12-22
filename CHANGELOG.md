@@ -11,6 +11,15 @@ read and patched:
 
 ## [Unreleased]
 
+### Security
+
+- Sessions are never signed with an empty `APP_KEY`. Without a key, a signature is one anyone can
+  compute, and with the `cookie` session driver a visitor could write their own session, logged-in
+  user included. A missing key is now the same error encryption gives: run `venom key:generate`.
+- CSRF checks are skipped only when `APP_ENV` is `testing` and a test runner (pytest, or Venom's
+  `TestCase`) is running. A server left on `APP_ENV=testing` by mistake still checks every token.
+- The CSRF check fails when no session is present, instead of letting the request through.
+
 ## [0.0.25] - 2026-12-21
 
 ### Added
