@@ -11,6 +11,8 @@ read and patched:
 
 ## [Unreleased]
 
+## [0.0.30] - 2026-12-22
+
 ### Changed
 
 - `shouldSeed = True` on a test class runs `DatabaseSeeder` with `RefreshDatabase`. It was called `seed`, which clashed
