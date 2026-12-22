@@ -11,6 +11,8 @@ read and patched:
 
 ## [Unreleased]
 
+## [0.0.31] - 2026-12-22
+
 ### Fixed
 
 - The `file` cache works under simultaneous requests on Windows. Writing a key that another request was reading
