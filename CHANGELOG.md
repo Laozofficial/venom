@@ -11,6 +11,8 @@ read and patched:
 
 ## [Unreleased]
 
+## [0.0.26] - 2026-12-22
+
 ### Security
 
 - `X-Forwarded-For`, `-Host` and `-Proto` are believed only from a trusted proxy. Anyone could send
