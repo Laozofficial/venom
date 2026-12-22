@@ -11,6 +11,15 @@ read and patched:
 
 ## [Unreleased]
 
+### Fixed
+
+- The `file` cache works under simultaneous requests on Windows. Writing a key that another request was reading
+  failed with "PermissionError: [WinError 5] Access is denied", which turned rate-limited routes into a 500.
+- `increment()` and `add()` on the `file` and `array` caches are atomic, and so are `file` locks. Simultaneous requests
+  could lose counts, which let more requests past a rate limit than it allows, or both win the same `add()`.
+- An increment on the `file` and `array` caches keeps the exact expiry. Each one cut up to a second off it, so a busy
+  rate limit window ended early.
+
 ## [0.0.30] - 2026-12-22
 
 ### Changed
