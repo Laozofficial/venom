@@ -90,7 +90,9 @@ def test_a_plain_test_before_refresh_database_never_touches_the_real_database(pr
     connection.close()
     monkeypatch.chdir(project)
     monkeypatch.syspath_prepend(str(project))
-    for name in ("DB_CONNECTION", "DB_DATABASE"):
+    # Under pytest-xdist each worker reads a database of its own (ParallelTesting), never the real file
+    # this test is about, so it runs as a plain, single process run would
+    for name in ("DB_CONNECTION", "DB_DATABASE", "TEST_TOKEN", "PYTEST_XDIST_WORKER"):
         monkeypatch.delenv(name, raising=False)
     for name in [module for module in sys.modules if module.split(".")[0] == "bootstrap"]:
         monkeypatch.delitem(sys.modules, name)

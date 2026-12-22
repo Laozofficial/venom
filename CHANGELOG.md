@@ -11,6 +11,20 @@ read and patched:
 
 ## [Unreleased]
 
+### Changed
+
+- Starlette is required as `>=0.40,<2`, so a future Starlette 2 cannot break Venom apps before it has been tested.
+- `venom` no longer imports venom-validator's `Password` rule, which the venom-auth `Password` broker already
+  shadowed. `from venom import Password` is the broker, as before and as the docs say; the rule is
+  `from venom_validator import Password`.
+
+### Fixed
+
+- `tzdata` is installed on Windows, where `zoneinfo` has no time zone database of its own: Carbon and
+  scheduled tasks in a time zone failed there with `ZoneInfoNotFoundError`.
+- Two tests that failed outside a plain run: provider discovery when venom-ai is installed, and the
+  RefreshDatabase test under pytest-xdist. CI runs on Linux, Windows and macOS.
+
 ## [0.0.26] - 2026-12-22
 
 ### Security

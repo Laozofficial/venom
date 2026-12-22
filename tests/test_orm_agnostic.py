@@ -164,10 +164,14 @@ def test_another_orm_plugs_in_through_its_own_provider(project):
 def test_discovered_providers_load_unless_the_app_turns_them_off(project):
     from venom.foundation.application import discoverProviders
 
+    # Other installed packages (venom-ai, say) register providers too: only venomorm's are looked at
+    def fromVenomorm(providers):
+        return [provider for provider in providers if provider.__module__.startswith("venomorm")]
+
     assert any(provider.__module__ == "venomorm.venom" for provider in discoverProviders())
-    assert discoverProviders(["venomorm"]) == []
+    assert fromVenomorm(discoverProviders(["venomorm"])) == []
     assert discoverProviders(["*"]) == []
-    assert discoverProviders([], ["venomorm.venom.DatabaseServiceProvider"]) == []
+    assert fromVenomorm(discoverProviders([], ["venomorm.venom.DatabaseServiceProvider"])) == []
 
 
 @pytest.mark.parametrize("argv", [["make:model", "Post", "-m"], ["make:migration", "create_posts_table"],
