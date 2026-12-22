@@ -19,6 +19,8 @@ read and patched:
   could lose counts, which let more requests past a rate limit than it allows, or both win the same `add()`.
 - An increment on the `file` and `array` caches keeps the exact expiry. Each one cut up to a second off it, so a busy
   rate limit window ended early.
+- The rate limiter counts requests that arrive together on every cache. When a request counted before the one that
+  created the counter, it set the count back to 1.
 - A two-factor code sent twice at the same moment is accepted once. Both requests could get through before.
 - `increment()` and `add()` on the `database` cache are atomic: simultaneous requests could lose counts, or both win the
   same `add()`. Two requests putting the same new key no longer fail with a duplicate key error.

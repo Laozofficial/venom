@@ -121,3 +121,45 @@ def test_the_rate_limiter_counts_simultaneous_requests(store):
         assert RateLimiter.tooManyAttempts("transfer", 20)
     finally:
         RateLimiter.cacheResolver = before
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_the_first_to_count_does_not_erase_the_others(monkeypatch, asynchronous):
+    """One request creates the counter, another counts first, and four more count before it goes on."""
+    import asyncio
+
+    from venom.cache import Repository
+    from venom.cache.limiter import RateLimiter
+
+    class BusyStore(ArrayStore):
+        def increment(this, key, amount=1):
+            hits = super().increment(key, amount)
+            if hits == 1:
+                for _ in range(4):
+                    super().increment(key)
+            return hits
+
+    store = BusyStore()
+    monkeypatch.setattr(RateLimiter, "cacheResolver", lambda: Repository(store))
+    store.add(RateLimiter._key("transfer"), 0, 60)
+    if asynchronous:
+        asyncio.run(RateLimiter._hitAsync("transfer", 60))
+    else:
+        RateLimiter.hit("transfer", 60)
+    assert RateLimiter.attempts("transfer") == 5
+
+
+def test_a_counter_that_expired_in_between_gets_its_expiry_back(monkeypatch):
+    from venom.cache import Repository
+    from venom.cache.limiter import RateLimiter
+
+    class ExpiringStore(ArrayStore):
+        def increment(this, key, amount=1):
+            this.forget(key)
+            return super().increment(key, amount)
+
+    store = ExpiringStore()
+    monkeypatch.setattr(RateLimiter, "cacheResolver", lambda: Repository(store))
+    store.add(RateLimiter._key("transfer"), 3, 60)
+    assert RateLimiter.hit("transfer", 60) == 1
+    assert store.remainingSeconds(RateLimiter._key("transfer")) > 50
