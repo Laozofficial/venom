@@ -22,6 +22,8 @@ read and patched:
 
 ### Fixed
 
+- `password.confirm` compares whole seconds, as the confirmation time is stored, so a password confirmed
+  late in a second no longer loses up to a second of its window.
 - `tzdata` is installed on Windows, where `zoneinfo` has no time zone database of its own: Carbon and
   scheduled tasks in a time zone failed there with `ZoneInfoNotFoundError`.
 - Two tests that failed outside a plain run: provider discovery when venom-ai is installed, and the
