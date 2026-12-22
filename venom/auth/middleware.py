@@ -110,7 +110,9 @@ class RequirePassword(Middleware):
         from venom.support.config import config
 
         timeout = int(passwordTimeoutSeconds or config("auth.password_timeout") or 10800)
-        if time.time() - passwordConfirmedAt(request) <= timeout:
+        # Whole seconds on both sides, as the confirmation is stored: a fractional now against a truncated
+        # confirmation time ended the window up to a second early
+        if int(time.time()) - passwordConfirmedAt(request) <= timeout:
             return next(request)
         if request.expectsJson():
             raise AuthorizationException("Password confirmation required.", status=423)

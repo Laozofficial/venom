@@ -233,3 +233,14 @@ def test_the_starter_kit_gets_tailwind_pages(project, console):
     asked = http.post("/user/two-factor", data={"_token": token}, follow_redirects=False)
     assert asked.headers["location"].endswith("/confirm-password")
     assert 'class="mt-1 block w-full rounded-md' in http.get("/confirm-password").text
+
+
+def test_a_password_confirmed_late_in_a_second_keeps_its_whole_window(monkeypatch):
+    from types import SimpleNamespace
+
+    from venom.auth.middleware import RequirePassword
+
+    session = {"auth.password_confirmed_at": 100}  # confirmed at 100.99, stored as whole seconds
+    request = SimpleNamespace(session=lambda: SimpleNamespace(get=session.get))
+    monkeypatch.setattr(time, "time", lambda: 101.5)
+    assert RequirePassword().handle(request, lambda passed: "through", None, 1) == "through"
