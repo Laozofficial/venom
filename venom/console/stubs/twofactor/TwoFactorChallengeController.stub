@@ -15,9 +15,15 @@ class TwoFactorChallengeController(Controller):
 
     @public
     def store(this, request: ctx.Request):
-        if TwoFactor.challengedUser(request) is None:
+        user = TwoFactor.challengedUser(request)
+        if user is None:
             return redirect('/login')
         if TwoFactor.attempt(request, code=request.input('code'), recoveryCode=request.input('recovery_code')):
             return redirect().intended(this.redirectTo)
-        field = 'recovery_code' if request.filled('recovery_code') else 'code'
-        return redirect().back().withErrors({field: 'That code is not valid.'})
+        if request.filled('recovery_code'):
+            return redirect().back().withErrors({'recovery_code': 'That code is not valid.'})
+        if user.twoFactorCodeWasUsed(request.input('code')):
+            return redirect().back().withErrors({
+                'code': 'You have already used that code. Wait for the next one in your app, then try again.',
+            })
+        return redirect().back().withErrors({'code': 'That code is not valid.'})

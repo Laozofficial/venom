@@ -104,7 +104,7 @@ def test_an_older_login_controller_gets_the_challenge_added(project, console):
 
 # The flow -----------------------------------------------------------------------------------------
 
-def test_turning_it_on_then_logging_in_with_a_code(project, console):
+def test_turning_it_on_then_logging_in_with_a_code(project, console, monkeypatch):
     install(project, console)
     http = client(project)
     token = register(http)
@@ -145,12 +145,14 @@ def test_turning_it_on_then_logging_in_with_a_code(project, console):
     bad = http.post("/two-factor-challenge", data={"_token": token, "code": "123123"}, follow_redirects=False)
     assert bad.headers["location"].endswith("/two-factor-challenge")
     assert "That code is not valid." in http.get("/two-factor-challenge").text
+    # Hold the clock still, so the app shows the same code for both logins below
+    monkeypatch.setattr(time, "time", lambda moment=time.time(): moment)
     good = http.post("/two-factor-challenge", data={"_token": token, "code": Totp.currentCode(secret)},
                      follow_redirects=False)
     assert good.status_code == 302 and good.headers["location"].endswith("/home")
     assert http.get("/home").status_code == 200
 
-    # The same code does not work a second time
+    # The same code does not work a second time, and the page says to wait for the next one
     token = csrfTokenFrom(http.get("/home").text)
     http.post("/logout", data={"_token": token}, follow_redirects=False)
     loginToken = csrfTokenFrom(http.get("/login").text)
@@ -160,6 +162,9 @@ def test_turning_it_on_then_logging_in_with_a_code(project, console):
     reused = http.post("/two-factor-challenge", data={"_token": token, "code": Totp.currentCode(secret)},
                        follow_redirects=False)
     assert reused.headers["location"].endswith("/two-factor-challenge")
+    said = http.get("/two-factor-challenge").text
+    assert "You have already used that code. Wait for the next one in your app" in said
+    assert "That code is not valid." not in said
 
     # A recovery code logs in once
     byRecovery = http.post("/two-factor-challenge", data={"_token": token, "recovery_code": recoveryCodes[0]},

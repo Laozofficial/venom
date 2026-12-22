@@ -198,7 +198,7 @@ class TwoFactorAuthenticatable:
         try:
             from venom.cache import Cache
 
-            key = f"two_factor_used:{hashlib.sha256(f'{this.getKey()}|{secret}'.encode()).hexdigest()}"
+            key = this._usedCodeKey(secret)
             last = Cache.get(key)
             if last is not None and int(last) >= counter:
                 return False
@@ -206,6 +206,24 @@ class TwoFactorAuthenticatable:
         except Exception:      # noqa: BLE001 - no cache configured: the code itself was still right
             pass
         return True
+
+    def twoFactorCodeWasUsed(this, code: Any) -> bool:
+        """True when verifyTwoFactorCode() refuses the code only because it was used already. Ask after a
+        refusal, to tell the user to wait for the next code instead of calling a right one wrong."""
+        secret = this.twoFactorSecret()
+        counter = Totp.matchingCounter(secret, code) if secret else None
+        if counter is None:
+            return False
+        try:
+            from venom.cache import Cache
+
+            last = Cache.get(this._usedCodeKey(secret))
+        except Exception:      # noqa: BLE001 - no cache configured: no code is ever refused as used
+            return False
+        return last is not None and int(last) >= counter
+
+    def _usedCodeKey(this, secret: str) -> str:
+        return f"two_factor_used:{hashlib.sha256(f'{this.getKey()}|{secret}'.encode()).hexdigest()}"
 
     def recoveryCodes(this) -> list[str]:
         stored = _decrypt(getattr(this, "two_factor_recovery_codes", None))
@@ -337,6 +355,6 @@ def markPasswordConfirmed(request: Any) -> None:
 # `await user.confirmTwoFactorAuthentication(code)`, `await TwoFactor.attempt(request, code)`.
 
 teachOnWorkerThread(TwoFactorAuthenticatable, ("enableTwoFactorAuthentication", "confirmTwoFactorAuthentication",
-                                                "disableTwoFactorAuthentication", "verifyTwoFactorCode", "useRecoveryCode",
-                                                "generateNewRecoveryCodes"))
+                                                "disableTwoFactorAuthentication", "verifyTwoFactorCode", "twoFactorCodeWasUsed",
+                                                "useRecoveryCode", "generateNewRecoveryCodes"))
 teachOnWorkerThread(TwoFactor, ("required", "challenge", "challengedUser", "attempt"))
