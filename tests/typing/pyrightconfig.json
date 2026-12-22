@@ -1,0 +1,6 @@
+{
+    "include": ["."],
+    "typeCheckingMode": "standard",
+    "reportMissingModuleSource": false,
+    "reportSelfClsParameterName": false
+}

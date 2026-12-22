@@ -10,7 +10,7 @@
 from __future__ import annotations
 
 import time
-from typing import Any, Callable
+from typing import Any, Callable, NoReturn
 
 
 class Benchmark:
@@ -42,7 +42,7 @@ class Benchmark:
         return result, round((time.perf_counter() - started) * 1000, 3)
 
     @classmethod
-    def dd(cls, benchmarkables: Any, iterations: int = 1) -> None:
+    def dd(cls, benchmarkables: Any, iterations: int = 1) -> NoReturn:
         """Print the times and stop the program, for a quick look while developing."""
         measured = cls.measure(benchmarkables, iterations)
         if isinstance(measured, dict):

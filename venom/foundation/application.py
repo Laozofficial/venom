@@ -20,7 +20,7 @@ import runpy
 import sys
 import traceback
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
@@ -1066,7 +1066,7 @@ def _routeKeyName(modelClass: type) -> str:
     return getter() if callable(getter) else "id"
 
 
-def _raiseMissing(modelName: str, parameterName: str, value: Any) -> None:
+def _raiseMissing(modelName: str, parameterName: str, value: Any) -> NoReturn:
     error = RecordNotFoundException(modelName, value)
     error.parameterName = parameterName  # type: ignore[attr-defined]
     raise error
