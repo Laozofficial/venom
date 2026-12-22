@@ -11,6 +11,16 @@ read and patched:
 
 ## [Unreleased]
 
+### Added
+
+- `user.twoFactorCodeWasUsed(code)`: whether a two-factor code was refused only because it was used already.
+
+### Changed
+
+- The two-factor challenge page from `venom install:two-factor` says "You have already used that code. Wait for the
+  next one in your app, then try again." for a code that was used, instead of "That code is not valid.", which sounded
+  like a wrong secret. A used code is still refused.
+
 ## [0.0.28] - 2026-12-22
 
 ### Fixed
