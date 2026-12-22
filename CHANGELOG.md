@@ -30,6 +30,8 @@ read and patched:
 - `cache:table` gives the `cache` and `cache_locks` tables their primary key. It was missing, so `add()` and
   `Cache.lock()` on the `database` cache could have several winners. Tables made earlier keep working, but need the key
   for that guarantee: empty both tables, then add it in a migration with `table.primary('key')` on each.
+- Two requests saving the same new `database` session no longer fail when the `sessions` table has its primary key, which
+  venom-orm leaves out before 0.0.14.
 - A `file` session being saved can be read at the same time. The reader could find it empty, which logged the user out,
   and on Windows either request could fail with "Permission denied".
 

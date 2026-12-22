@@ -392,8 +392,13 @@ class DatabaseSessionStore(SessionStore):
                    "user_id": _userIdIn(data), "ip_address": _ip(this.request), "user_agent": _userAgent(this.request)}
         if this._query().where("id", identifier).exists():
             this._query().where("id", identifier).update(payload)
-        else:
+            return
+        try:
             this._query().insert({"id": identifier, **payload})
+        except Exception:  # noqa: BLE001  (another request of the same browser saved this session first)
+            if not this._query().where("id", identifier).exists():
+                raise
+            this._query().where("id", identifier).update(payload)
 
     def destroy(this, identifier: str) -> None:
         this._query().where("id", identifier).delete()

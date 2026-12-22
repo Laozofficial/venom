@@ -207,3 +207,38 @@ def test_a_two_factor_code_sent_twice_at_once_works_once(monkeypatch):
     assert accepted.count(True) == 1
     assert Member(secret).twoFactorCodeWasUsed(code)
     assert Member(secret).verifyTwoFactorCode(Totp.codeAt(secret, 1_700_000_030))
+
+
+def test_a_database_session_saved_twice_at_once_is_kept_once(tmp_path):
+    from venomorm import DB
+    from venom.session.store import DatabaseSessionStore
+
+    DB.addConnection("sessionRace", {"driver": "sqlite", "database": str(tmp_path / "sessions.sqlite")})
+    connection = DB.connection("sessionRace")
+    connection.statement("create table sessions (id varchar not null primary key, user_id integer, ip_address varchar, "
+                         "user_agent text, payload text, last_activity integer)")
+
+    class LateStore(DatabaseSessionStore):
+        """Another request saves the session after this one looked for it and before it inserts."""
+        overtaken = False
+
+        def _query(this):
+            query = super()._query()
+            insert = query.insert
+
+            def insertLate(values):
+                if not this.overtaken:
+                    this.overtaken = True
+                    DatabaseSessionStore(connection).write("abc", {"from": "the other request"})
+                return insert(values)
+
+            query.insert = insertLate
+            return query
+
+    LateStore(connection).write("abc", {"from": "this request"})
+    assert connection.table("sessions").count() == 1
+    assert DatabaseSessionStore(connection).read("abc") == {"from": "this request"}
+    connection.statement("drop table sessions")
+    connection.statement("create table sessions (id varchar not null primary key, payload text)")
+    with pytest.raises(Exception, match="column"):
+        DatabaseSessionStore(connection).write("abc", {})
