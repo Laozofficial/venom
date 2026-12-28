@@ -87,7 +87,7 @@ def test_a_job_that_was_not_dispatched_still_takes_options():
 
 def test_attached_text_is_never_taken_for_a_path(tmp_path):
     secret = tmp_path / "secret.txt"
-    secret.write_text("private", encoding="utf-8")
+    secret.write_text("words only the file holds", encoding="utf-8")
     sent = []
     transport = httpx.MockTransport(lambda request: (sent.append(request.read()), httpx.Response(200))[1])
     pending = lambda: Http.withOptions({"transport": transport})  # noqa: E731
@@ -95,9 +95,9 @@ def test_attached_text_is_never_taken_for_a_path(tmp_path):
     pending().attach("note", secret).post("https://files.test")
     with secret.open("rb") as opened:
         pending().attach("note", opened).post("https://files.test")
-    assert b"private" not in sent[0]
+    assert b"words only the file holds" not in sent[0]
     for body in sent[1:]:
-        assert b"private" in body and b'filename="secret.txt"' in body
+        assert b"words only the file holds" in body and b'filename="secret.txt"' in body
 
 
 def test_digest_auth_answers_the_challenge_and_never_sends_the_password():
