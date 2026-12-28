@@ -242,3 +242,24 @@ def test_a_database_session_saved_twice_at_once_is_kept_once(tmp_path):
     connection.statement("create table sessions (id varchar not null primary key, payload text)")
     with pytest.raises(Exception, match="column"):
         DatabaseSessionStore(connection).write("abc", {})
+
+
+def test_a_database_value_and_lock_last_as_long_as_asked(store, database, monkeypatch):
+    """Expiry is stored in whole seconds: rounded down, a one second lock taken late in a second was free at once."""
+    import types
+
+    from venom.cache import stores
+
+    clock = {"now": 1000.95}
+    monkeypatch.setattr(stores, "time", types.SimpleNamespace(time=lambda: clock["now"], sleep=lambda seconds: None))
+    keyColumn = "`key`" if database.driver == "mysql" else '"key"'
+    database.statement("drop table if exists cache_locks")
+    database.statement(f"create table cache_locks ({keyColumn} varchar(255) primary key, owner varchar(255), expiration integer)")
+    store.put("code", "123", 1)
+    assert store.lock("payout", 1).acquire()
+    clock["now"] = 1001.9
+    assert store.get("code") == "123"
+    assert not store.lock("payout", 1).acquire()
+    clock["now"] = 1002.0
+    assert store.get("code") is None
+    assert store.lock("payout", 1).acquire()

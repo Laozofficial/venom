@@ -8,6 +8,7 @@ normalised by the repository.
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import pickle
 import secrets
@@ -600,7 +601,7 @@ class _DatabaseLock(Lock):
     def acquire(this) -> bool:
         table = this.store.connection().table(this.store.lockTable)
         now = int(time.time())
-        expiry = now + (this.seconds if this.seconds > 0 else 86400)
+        expiry = _wholeExpiry(this.seconds if this.seconds > 0 else 86400)
         key = this.store.prefix + this.name
         row = table.where("key", key).first()
         if row is None:
@@ -724,14 +725,15 @@ class DatabaseStore(Store):
         row = this._query().where("key", this.prefix + key).first()
         if row is None or row["expiration"] is None:
             return None
-        return max(0, int(row["expiration"]) - int(time.time()))
+        return max(0, int(int(row["expiration"]) - time.time()))
 
     def lock(this, name: str, seconds: int = 0, owner: str | None = None) -> Lock:
         return _DatabaseLock(this, name, seconds, owner)
 
 
 def _wholeExpiry(seconds: int | None) -> int | None:
-    return None if seconds is None else int(time.time()) + seconds
+    """Rounded up, so a value lives at least as long as it was asked to."""
+    return None if seconds is None else math.ceil(time.time() + seconds)
 
 
 def _rowExpired(row: dict[str, Any]) -> bool:
@@ -1112,7 +1114,7 @@ class DynamoDbStore(Store):
         return {this.keyAttribute: {"S": this.prefix + key}}
 
     def _expiresAt(this, seconds: int | None) -> str:
-        return str(int(time.time()) + (seconds if seconds is not None else _DYNAMODB_FOREVER_SECONDS))
+        return str(math.ceil(time.time() + (seconds if seconds is not None else _DYNAMODB_FOREVER_SECONDS)))
 
     def _isExpired(this, item: dict[str, Any]) -> bool:
         expiry = item.get(this.expirationAttribute)
@@ -1201,7 +1203,7 @@ class DynamoDbStore(Store):
         item = response.get("Item")
         if not item or this.expirationAttribute not in item:
             return None
-        return max(0, int(float(item[this.expirationAttribute]["N"])) - int(time.time()))
+        return max(0, int(float(item[this.expirationAttribute]["N"]) - time.time()))
 
     def lock(this, name: str, seconds: int = 0, owner: str | None = None) -> Lock:
         return _DynamoDbLock(this, name, seconds, owner)

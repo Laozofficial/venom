@@ -24,7 +24,7 @@ class InstallBroadcastingCommand(ProjectCommand):
         this.info("Broadcasting is ready. Start the websocket server with:")
         this.line("    venom broadcast:serve")
         this.newLine()
-        this.comment("In the browser, connect with Laravel Echo and pusher-js; see /docs/0.x/broadcasting#client-side-installation.")
+        this.comment("In the browser, connect with Laravel Echo and pusher-js; see /docs/1.x/broadcasting#client-side-installation.")
         return 0
 
     def _writeEnv(this) -> None:
