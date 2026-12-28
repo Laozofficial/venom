@@ -60,9 +60,26 @@ def _delaySeconds(delay: Any) -> int:
     if isinstance(delay, dt.timedelta):
         return max(0, int(delay.total_seconds()))
     if isinstance(delay, dt.datetime):
-        now = dt.datetime.now(delay.tzinfo) if delay.tzinfo else dt.datetime.now()
-        return max(0, int((delay - now).total_seconds()))
+        from venom.support.carbon import momentOf
+
+        return max(0, int(momentOf(delay) - time.time()))
     return max(0, int(delay))
+
+
+def _stamp(hoursAgo: float = 0) -> str:
+    """The time as it is stored: in the app's timezone."""
+    from venom.support.carbon import Carbon
+
+    return (Carbon.now() - dt.timedelta(hours=hoursAgo)).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _untilTime(until: Any) -> Any:
+    """retryUntil() as a Unix time: a datetime, or the number it already is."""
+    if not isinstance(until, dt.datetime):
+        return until
+    from venom.support.carbon import momentOf
+
+    return int(momentOf(until))
 
 
 def _classPath(target: Any) -> str:
@@ -304,12 +321,12 @@ class Job(Queueable, InteractsWithQueue, ShouldQueue):
         return PendingDispatch(cls(*args, **kwargs))
 
     @classmethod
-    def dispatchIf(cls, condition: Any, *args: Any, **kwargs: Any) -> PendingDispatch | None:
-        return PendingDispatch(cls(*args, **kwargs)) if condition else None
+    def dispatchIf(cls, condition: Any, *args: Any, **kwargs: Any) -> "PendingDispatch | SkippedDispatch":
+        return PendingDispatch(cls(*args, **kwargs)) if condition else SkippedDispatch()
 
     @classmethod
-    def dispatchUnless(cls, condition: Any, *args: Any, **kwargs: Any) -> PendingDispatch | None:
-        return None if condition else PendingDispatch(cls(*args, **kwargs))
+    def dispatchUnless(cls, condition: Any, *args: Any, **kwargs: Any) -> "PendingDispatch | SkippedDispatch":
+        return SkippedDispatch() if condition else PendingDispatch(cls(*args, **kwargs))
 
     @classmethod
     def _dispatchIfAsync(cls, condition: Any, *args: Any, **kwargs: Any) -> "PendingDispatch | SkippedDispatch":
@@ -462,7 +479,7 @@ def createPayload(job: Any, queue: str | None) -> dict[str, Any]:
         "failOnTimeout": bool(getattr(job, "failOnTimeout", False)),
         "backoff": getattr(job, "backoff", None),
         "timeout": getattr(job, "timeout", None),
-        "retryUntil": int(retryUntil.timestamp()) if isinstance(retryUntil, dt.datetime) else retryUntil,
+        "retryUntil": _untilTime(retryUntil),
         "data": {"commandName": _classPath(job), "command": command},
         "encrypted": encrypted,
         # What the worker needs to know about a job it cannot load, because a row it needs is gone
@@ -986,7 +1003,7 @@ class MemoryFailedJobProvider(FailedJobProvider):
 
     def log(this, connection: str, queue: str, payload: str, exception: BaseException) -> Any:
         row = {"id": len(this.rows) + 1, "uuid": json.loads(payload).get("uuid"), "connection": connection, "queue": queue,
-               "payload": payload, "exception": "".join(traceback.format_exception(exception)), "failed_at": dt.datetime.now().isoformat(sep=" ", timespec="seconds")}
+               "payload": payload, "exception": "".join(traceback.format_exception(exception)), "failed_at": _stamp()}
         this.rows.append(row)
         return row["id"]
 
@@ -1005,7 +1022,7 @@ class MemoryFailedJobProvider(FailedJobProvider):
         if hours is None:
             this.rows = []
             return
-        cutoff = (dt.datetime.now() - dt.timedelta(hours=hours)).isoformat(sep=" ", timespec="seconds")
+        cutoff = _stamp(hours)
         this.rows = [row for row in this.rows if row["failed_at"] > cutoff]
 
 
@@ -1024,7 +1041,7 @@ class DatabaseFailedJobProvider(FailedJobProvider):
         return this._query().insertGetId({
             "uuid": json.loads(payload).get("uuid"), "connection": connection, "queue": queue, "payload": payload,
             "exception": "".join(traceback.format_exception(exception)),
-            "failed_at": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "failed_at": _stamp(),
         })
 
     def all(this) -> list[dict[str, Any]]:
@@ -1040,7 +1057,7 @@ class DatabaseFailedJobProvider(FailedJobProvider):
     def flush(this, hours: int | None = None) -> None:
         query = this._query()
         if hours is not None:
-            cutoff = (dt.datetime.now() - dt.timedelta(hours=hours)).strftime("%Y-%m-%d %H:%M:%S")
+            cutoff = _stamp(hours)
             query = query.where("failed_at", "<=", cutoff)
         query.delete()
 

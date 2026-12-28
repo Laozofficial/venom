@@ -31,7 +31,6 @@ a channel with a send(notifiable, notification) of its own is awaited, and any o
 
 from __future__ import annotations
 
-import datetime as dt
 import json
 import uuid as uuidLibrary
 from typing import Any, Callable, Iterable
@@ -557,7 +556,9 @@ class DatabaseChannel:
         data = notification.toDatabase(notifiable) if hasattr(notification, "toDatabase") else notification.toArray(notifiable)
         if isinstance(data, DatabaseMessage):
             data = data.data
-        now = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        from venom.support.carbon import Carbon
+
+        now = Carbon.now().strftime("%Y-%m-%d %H:%M:%S")
         return {
             "id": notification.id or str(uuidLibrary.uuid4()),
             "type": notification.databaseType(notifiable),

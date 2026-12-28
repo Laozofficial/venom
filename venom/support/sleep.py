@@ -57,10 +57,12 @@ class Sleep:
     @classmethod
     def until(cls, moment: Any) -> "Sleep":
         """Sleep until a moment: a datetime, a Carbon, or a Unix timestamp."""
+        from venom.support.carbon import momentOf
+
         if isinstance(moment, (int, float)):
             target = float(moment)
         elif isinstance(moment, datetime):
-            target = moment.timestamp()
+            target = momentOf(moment)
         else:
             target = float(moment.timestamp() if callable(getattr(moment, "timestamp", None)) else moment.timestamp)
         return cls(max(0.0, target - time.time())).seconds()

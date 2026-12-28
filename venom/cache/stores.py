@@ -67,7 +67,9 @@ class Store:
         return None
 
     def lock(this, name: str, seconds: int = 0, owner: str | None = None) -> "Lock":
-        raise NotImplementedError(f"{type(this).__name__} does not support locks.")
+        """A lock kept in the store itself. Between processes it is as safe as the store's add(): override
+        add() with one step of your backend (SET NX, INSERT) when more than one process takes locks."""
+        return _StoreLock(this, name, seconds, owner)
 
     def restoreLock(this, name: str, owner: str) -> "Lock":
         return this.lock(name, 0, owner)
@@ -431,13 +433,41 @@ def _unlockFile(handle: int) -> None:
     # Elsewhere closing the file releases it
 
 
+class _StoreLock(Lock):
+    """For a store of your own that brings no lock: a value under a key of its own."""
+
+    _turn = threading.RLock()
+
+    def __init__(this, store: Store, name: str, seconds: int, owner: str | None = None) -> None:
+        super().__init__(name, seconds, owner)
+        this.store = store
+        this.key = f"lock:{name}"
+
+    def acquire(this) -> bool:
+        with this._turn:
+            return bool(this.store.add(this.key, this.ownerToken, this.seconds if this.seconds > 0 else None))
+
+    def release(this) -> bool:
+        with this._turn:
+            if not this.isOwnedByCurrentProcess():
+                return False
+            this.store.forget(this.key)
+            return True
+
+    def forceRelease(this) -> None:
+        this.store.forget(this.key)
+
+    def currentOwner(this) -> str | None:
+        return this.store.get(this.key)
+
+
 class _FileLock(Lock):
     def __init__(this, store: "FileStore", name: str, seconds: int, owner: str | None = None) -> None:
         super().__init__(name, seconds, owner)
         this.store = store
 
     def _path(this) -> Path:
-        return this.store.lockFolder / (hashlib.sha1(this.name.encode()).hexdigest() + ".lock")
+        return this.store.lockFolder / (hashlib.sha1((this.store.prefix + this.name).encode()).hexdigest() + ".lock")
 
     def _read(this) -> tuple[str, float | None] | None:
         path = this._path()
@@ -495,7 +525,7 @@ class FileStore(Store):
         this.permission = config.get("permission")
 
     def _path(this, key: str) -> Path:
-        digest = hashlib.sha1(key.encode("utf-8")).hexdigest()
+        digest = hashlib.sha1((this.prefix + key).encode("utf-8")).hexdigest()
         return this.folder / digest[:2] / digest[2:4] / digest
 
     def _readEntry(this, key: str) -> tuple[Any, float | None] | None:

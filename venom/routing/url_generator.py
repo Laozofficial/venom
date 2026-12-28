@@ -150,7 +150,9 @@ class UrlGenerator:
 def expiresAt(expiration: Any) -> int:
     """A Unix time from seconds from now, a timedelta, or a datetime."""
     if isinstance(expiration, dt.datetime):
-        return int(expiration.timestamp())
+        from venom.support.carbon import momentOf
+
+        return int(momentOf(expiration))
     if isinstance(expiration, dt.timedelta):
         return int(time.time() + expiration.total_seconds())
     return int(time.time() + float(expiration))

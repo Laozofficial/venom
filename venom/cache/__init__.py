@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -48,8 +49,9 @@ def secondsFrom(ttl: Any) -> int | None:
     if isinstance(ttl, dt.timedelta):
         return max(0, int(ttl.total_seconds()))
     if isinstance(ttl, dt.datetime):
-        now = dt.datetime.now(ttl.tzinfo) if ttl.tzinfo else dt.datetime.now()
-        return max(0, int((ttl - now).total_seconds()))
+        from venom.support.carbon import momentOf
+
+        return max(0, int(momentOf(ttl) - time.time()))
     return max(0, int(ttl))
 
 
@@ -57,7 +59,7 @@ def secondsFrom(ttl: Any) -> int | None:
 class Repository:
     """One store with Laravel's cache API on top."""
 
-    def __init__(this, store: Store, name: str = "", defaultSeconds: int | None = 3600, events: Any = None) -> None:
+    def __init__(this, store: Store, name: str = "", defaultSeconds: int | None = None, events: Any = None) -> None:
         this.store = store
         this.name = name
         this.defaultSeconds = defaultSeconds
@@ -471,7 +473,7 @@ class CacheManager:
         store = this.createStore(settings)
         if not getattr(store, "prefix", None) and this.config.get("prefix") and not isinstance(store, (ArrayStore,)):
             store.prefix = str(this.config["prefix"])
-        return Repository(store, name, events=this._dispatch if this.listeners else None)
+        return Repository(store, name, secondsFrom(settings.get("ttl")), events=this._dispatch if this.listeners else None)
 
     def createStore(this, settings: dict[str, Any]) -> Store:
         driver = str(settings.get("driver") or "file").lower()
