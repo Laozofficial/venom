@@ -32,12 +32,10 @@ handle() may be `async def`: the worker runs it to the end like any other job.
 
 from __future__ import annotations
 
-import base64
 import ctypes
 import datetime as dt
 import inspect
 import json
-import pickle
 import random
 import threading
 import time
@@ -48,6 +46,7 @@ from typing import Any, Callable
 from venom.contracts import ShouldBeEncrypted, ShouldBeUnique, ShouldBeUniqueUntilProcessing, ShouldQueue
 from venom.support.asynchronous import isAsync, runAsync, runSync
 from venom.support.awaitable import awaitable, awaitableFunction, inAsyncCode, recordMissedAwait, syncCode
+from venom.support.sealed import InvalidPayload, dumpsText, isMissingModel, loadsText
 
 
 def _now() -> int:
@@ -82,11 +81,12 @@ def _importPath(path: str) -> Any:
 
 
 def serializeJob(job: Any) -> str:
-    return base64.b64encode(pickle.dumps(job)).decode("ascii")
+    """The job as text, signed with APP_KEY. A saved model in it is stored as its class and key."""
+    return dumpsText(job, "queue")
 
 
 def unserializeJob(data: str) -> Any:
-    return pickle.loads(base64.b64decode(data.encode("ascii")))
+    return loadsText(data, "queue")
 
 
 # Job building blocks ----------------------------------------------------------------------------------
@@ -465,6 +465,10 @@ def createPayload(job: Any, queue: str | None) -> dict[str, Any]:
         "retryUntil": int(retryUntil.timestamp()) if isinstance(retryUntil, dt.datetime) else retryUntil,
         "data": {"commandName": _classPath(job), "command": command},
         "encrypted": encrypted,
+        # What the worker needs to know about a job it cannot load, because a row it needs is gone
+        "deleteWhenMissingModels": bool(getattr(job, "deleteWhenMissingModels", False)),
+        "batchId": getattr(job, "batchId", None),
+        "uniqueLock": uniqueLockKey(job) if isinstance(job, ShouldBeUnique) else None,
         "pushedAt": _now(),
         "queue": queue,
     }
@@ -585,12 +589,22 @@ class QueuedJob:
         finally:
             Queue.manager.failedProvider().log(this.connection.name, this.queue, this.raw, error)
             Queue.manager.fireFailed(this, error)
-            instance = this.resolve()
             from venom.queue.batching import recordJobFailed
 
-            recordJobFailed(instance, this.uuid(), error)
+            try:
+                instance = this.resolve()
+            except Exception:  # noqa: BLE001  (a job that cannot be loaded has no failed() to call)
+                instance = None
+            recordJobFailed(instance or UnloadableJob(this.payload()), this.uuid(), error)
             if hasattr(instance, "failed"):
                 instance.failed(error)
+
+
+class UnloadableJob:
+    """Stands in for a job that could not be loaded, for the batch that counts it."""
+
+    def __init__(this, payload: dict[str, Any]) -> None:
+        this.batchId = payload.get("batchId")
 
 
 # Connections ---------------------------------------------------------------------------------------------
@@ -1148,7 +1162,13 @@ class Worker:
             if job.hasFailed():
                 return
             this.manager.fireProcessing(job)
-            instance = job.resolve()
+            try:
+                instance = job.resolve()
+            except Exception as error:  # noqa: BLE001
+                if not isMissingModel(error) and not isinstance(error, InvalidPayload):
+                    raise
+                this._finishUnloadable(job, error)
+                return
             if isinstance(instance, ShouldBeUniqueUntilProcessing):
                 this._releaseUniqueLock(instance)
             try:
@@ -1169,6 +1189,23 @@ class Worker:
         except BaseException as error:  # noqa: BLE001
             this.handleJobException(job, options, error)
             raise
+
+    def _finishUnloadable(this, job: QueuedJob, error: Exception) -> None:
+        """A job whose model is gone will not work on a later attempt either: it fails now, or is
+        dropped quietly when it says `deleteWhenMissingModels = True`."""
+        payload = job.payload()
+        if payload.get("uniqueLock"):
+            from venom.cache import Cache
+
+            Cache.lock(payload["uniqueLock"], 1).forceRelease()
+        if isMissingModel(error) and payload.get("deleteWhenMissingModels"):
+            from venom.queue.batching import recordJobSucceeded
+
+            job.delete()
+            recordJobSucceeded(UnloadableJob(payload), job.uuid())
+            this.manager.fireProcessed(job)
+            return
+        job.fail(error)
 
     def _timeoutFor(this, job: QueuedJob, options: WorkerOptions) -> int:
         """The job's own timeout, else the worker's. The sync connection runs inside a request, so it has none."""

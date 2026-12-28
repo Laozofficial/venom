@@ -20,14 +20,13 @@ from __future__ import annotations
 
 from venom.support.asynchronous import runSync
 
-import base64
 import json
-import pickle
 import threading
 import time
 import uuid as uuidLibrary
 from typing import Any, Callable
 from venom.support.awaitable import awaitable
+from venom.support.sealed import dumpsText, loadsText
 
 
 def _now() -> int:
@@ -154,7 +153,7 @@ def _callbacksFor(batchId: str, options: dict[str, Any], kind: str) -> list[Call
     callbacks: dict[str, list[Callable]] = {}
     if stored:
         try:
-            callbacks = pickle.loads(base64.b64decode(stored.encode("ascii")))
+            callbacks = loadsText(stored, "batch")
         except Exception:  # noqa: BLE001  (a callback that no longer imports must not break the worker)
             callbacks = {}
     return list(callbacks.get(kind, [])) + list((_localCallbacks.get(batchId) or {}).get(kind, []))
@@ -239,7 +238,7 @@ class PendingBatch:
         options = dict(this.options)
         local: dict[str, list[Callable]] = {}
         try:
-            options["callbacks"] = base64.b64encode(pickle.dumps(this.callbacks)).decode("ascii")
+            options["callbacks"] = dumpsText(this.callbacks, "batch")
         except Exception:  # noqa: BLE001  (lambdas and closures do not pickle)
             local = this.callbacks
         batch = repository.store(this.batchName, len(this.jobs), options)

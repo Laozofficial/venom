@@ -314,9 +314,9 @@ class FileSessionStore(SessionStore):
             return None
         try:
             if path.stat().st_mtime < time.time() - this.lifetime * 60:
-                whenFree(lambda: path.unlink(missing_ok=True))
+                whenFree(lambda: path.unlink(missing_ok=True), path)
                 return None
-            return json.loads(whenFree(lambda: path.read_text(encoding="utf-8")))
+            return json.loads(whenFree(lambda: path.read_text(encoding="utf-8"), path))
         except (FileNotFoundError, ValueError):
             return None  # another request logged out at this moment, or the file is not a session
 
@@ -332,13 +332,14 @@ class FileSessionStore(SessionStore):
             this.folder.mkdir(parents=True, exist_ok=True)
             temporary.write_bytes(payload)
         try:
-            whenFree(lambda: os.replace(temporary, path))
+            whenFree(lambda: os.replace(temporary, path), path)
         except OSError:
             temporary.unlink(missing_ok=True)
             raise
 
     def destroy(this, identifier: str) -> None:
-        whenFree(lambda: this._path(identifier).unlink(missing_ok=True))
+        path = this._path(identifier)
+        whenFree(lambda: path.unlink(missing_ok=True), path)
 
     def gc(this, lifetimeMinutes: int) -> None:
         if not this.folder.is_dir():
