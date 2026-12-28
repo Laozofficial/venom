@@ -29,6 +29,7 @@ from http.cookies import SimpleCookie
 from pathlib import Path
 from typing import Any, Callable
 from unittest import mock as mockLibrary
+from urllib.parse import urlsplit, urlunsplit
 
 from starlette.testclient import TestClient
 
@@ -73,7 +74,8 @@ class TestResponse:
         assert this.status in (301, 302, 303, 307, 308), f"Expected a redirect but received {this.status}."
         if location is not None:
             actual = this.response.headers.get("location") or ""
-            matches = actual == location or (location.startswith("/") and actual.endswith(location))
+            matches = actual == location or (location.startswith("/") and _pathOf(actual) == location) \
+                or (actual.startswith("/") and _pathOf(location) == actual)
             assert matches, f"Expected redirect to {location} but it went to {actual}."
         return this
 
@@ -322,6 +324,12 @@ class TestResponse:
     def assertSessionMissing(this, key: str) -> "TestResponse":
         assert key not in this._sessionData(), f"Session has [{key}], but it should not."
         return this
+
+
+def _pathOf(location: str) -> str:
+    """The part of a URL after its host: /posts?page=2."""
+    parts = urlsplit(location)
+    return urlunsplit(("", "", parts.path or "/", parts.query, parts.fragment))
 
 
 _MISSING = object()
@@ -1167,11 +1175,7 @@ class TestCase(unittest.TestCase):
 
     def _testSession(this) -> Any:
         """The session the test client carries, started (a new one when it has none)."""
-        from venom.session import Session
-
-        raw = this._cookie(this.app.sessions.cookieName)
-        identifier = this.app.sessions.signer.unsign(raw) if raw else None
-        return Session(this.app.sessions.store(), identifier).start()
+        return this.app.sessions.fromCookie(this._cookie(this.app.sessions.cookieName)).start()
 
     def _saveTestSession(this, session: Any) -> None:
         session.save()
@@ -1235,10 +1239,8 @@ class TestCase(unittest.TestCase):
         raw = this._cookie(this.app.sessions.cookieName)
         if not raw or this.app.sessions is None:
             return {}
-        identifier = this.app.sessions.signer.unsign(raw)
-        if not identifier:
-            return {}
-        return dict(this.app.sessions.store().read(identifier) or {})
+        session = this.app.sessions.fromCookie(raw)
+        return dict(session.store.read(session.getId()) or {})
 
     def put(this, uri: str, data: dict | None = None, headers: dict | None = None) -> TestResponse:
         return this._send(lambda: this.client.put(uri, data=data, headers={**this._headers, **(headers or {})}, follow_redirects=False))

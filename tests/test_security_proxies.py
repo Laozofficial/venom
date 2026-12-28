@@ -33,12 +33,22 @@ def test_a_visitor_on_the_internet_cannot_pick_their_ip_or_host_with_forwarded_h
 
 @pytest.mark.parametrize("proxy", ["127.0.0.1", "10.0.0.5", "172.18.0.2", "192.168.1.10", "::1"])
 def test_a_proxy_on_the_same_machine_or_a_private_network_is_trusted_by_default(proxy):
-    request = requestFrom(proxy, {"X-Forwarded-For": "198.51.100.7", "X-Forwarded-Host": "shop.test",
-                                  "X-Forwarded-Proto": "https", "Host": "app.internal"})
+    # The host stays the one in Host: a proxy nobody named may have passed X-Forwarded-Host on as the visitor wrote it
+    request = requestFrom(proxy, {"X-Forwarded-For": "198.51.100.7", "X-Forwarded-Host": "evil.test",
+                                  "X-Forwarded-Proto": "https", "Host": "shop.test"})
 
     assert request.ip() == "198.51.100.7"
     assert request.root() == "https://shop.test"
     assert request.secure()
+
+
+def test_the_forwarded_host_counts_when_the_app_names_its_proxy(monkeypatch):
+    headers = {"X-Forwarded-Host": "shop.test", "X-Forwarded-Proto": "https", "Host": "app.internal"}
+    for setting in ("10.0.0.0/8", ["10.0.0.5"], "*"):
+        monkeypatch.setattr(proxies, "configuredProxies", lambda setting=setting: setting)
+        assert requestFrom("10.0.0.5", headers).url() == "https://shop.test/"
+    monkeypatch.setattr(proxies, "configuredProxies", lambda: "192.168.0.0/16")
+    assert requestFrom("10.0.0.5", headers).url() == "http://app.internal/"
 
 
 def test_the_client_ip_is_the_last_address_no_trusted_proxy_added():

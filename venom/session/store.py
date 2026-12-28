@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import random
 import secrets
 import os
@@ -12,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from venom.http.cookies import Signer
+from venom.session.values import fromText, toText
 from venom.support.asynchronous import isAsync, runSync
 from venom.support.awaitable import awaitable, syncCode
 from venom.support.files import whenFree
@@ -288,13 +288,14 @@ class _InMemorySessionStore(SessionStore):
 
 class ArraySessionStore(_InMemorySessionStore):
     def __init__(this) -> None:
-        this.sessions: dict[str, dict[str, Any]] = {}
+        this.sessions: dict[str, str] = {}
 
     def read(this, identifier: str) -> dict[str, Any] | None:
-        return dict(this.sessions.get(identifier) or {}) or None
+        stored = this.sessions.get(identifier)
+        return (fromText(stored) or None) if stored else None
 
     def write(this, identifier: str, data: dict[str, Any]) -> None:
-        this.sessions[identifier] = dict(data)
+        this.sessions[identifier] = toText(data)
 
     def destroy(this, identifier: str) -> None:
         this.sessions.pop(identifier, None)
@@ -316,12 +317,12 @@ class FileSessionStore(SessionStore):
             if path.stat().st_mtime < time.time() - this.lifetime * 60:
                 whenFree(lambda: path.unlink(missing_ok=True), path)
                 return None
-            return json.loads(whenFree(lambda: path.read_text(encoding="utf-8"), path))
+            return fromText(whenFree(lambda: path.read_text(encoding="utf-8"), path))
         except (FileNotFoundError, ValueError):
             return None  # another request logged out at this moment, or the file is not a session
 
     def write(this, identifier: str, data: dict[str, Any]) -> None:
-        payload = json.dumps(data, default=str).encode("utf-8")
+        payload = toText(data).encode("utf-8")
         path = this._path(identifier)
         # Written beside the session and then swapped in, so a request reading it never finds half a file
         temporary = path.with_name(f"{path.name}.{secrets.token_hex(4)}.tmp")
@@ -384,12 +385,12 @@ class DatabaseSessionStore(SessionStore):
             this.destroy(identifier)
             return None
         try:
-            return json.loads(row["payload"])
+            return fromText(row["payload"])
         except (ValueError, TypeError):
             return None
 
     def write(this, identifier: str, data: dict[str, Any]) -> None:
-        payload = {"payload": json.dumps(data, default=str), "last_activity": int(time.time()),
+        payload = {"payload": toText(data), "last_activity": int(time.time()),
                    "user_id": _userIdIn(data), "ip_address": _ip(this.request), "user_agent": _userAgent(this.request)}
         if this._query().where("id", identifier).exists():
             this._query().where("id", identifier).update(payload)
@@ -409,8 +410,9 @@ class DatabaseSessionStore(SessionStore):
 
 
 class CookieSessionStore(_InMemorySessionStore):
-    """The whole session rides in a signed cookie. The store keeps the loaded payload per id for
-    the length of a request; the StartSession middleware writes the cookie."""
+    """The whole session rides in an encrypted cookie: the visitor can neither read nor change it.
+    The store keeps the loaded payload per id for the length of a request; the StartSession
+    middleware writes the cookie."""
 
     def __init__(this, signer: Signer, lifetimeMinutes: int = 120) -> None:
         this.signer = signer
@@ -419,11 +421,12 @@ class CookieSessionStore(_InMemorySessionStore):
         this.outgoing: dict[str, str] = {}
 
     def load(this, identifier: str, cookieValue: str | None) -> None:
-        payload = this.signer.unsign(cookieValue)
+        # A cookie from before 1.0 is signed but readable. It is taken once more, and written back encrypted.
+        payload = this.signer.decrypt(cookieValue, identifier) or this.signer.unsign(cookieValue)
         if payload is None:
             return
         try:
-            data = json.loads(payload)
+            data = fromText(payload)
         except ValueError:
             return
         if isinstance(data, dict) and data.get("_expires", 0) > time.time():
@@ -433,8 +436,8 @@ class CookieSessionStore(_InMemorySessionStore):
         return this.incoming.get(identifier)
 
     def write(this, identifier: str, data: dict[str, Any]) -> None:
-        payload = json.dumps({"data": data, "_expires": time.time() + this.lifetime * 60}, default=str)
-        this.outgoing[identifier] = this.signer.sign(payload)
+        payload = toText({"data": data, "_expires": time.time() + this.lifetime * 60})
+        this.outgoing[identifier] = this.signer.encrypt(payload, identifier)
 
     def destroy(this, identifier: str) -> None:
         this.incoming.pop(identifier, None)
@@ -462,7 +465,7 @@ class RedisSessionStore(SessionStore):
         if not raw:
             return None
         try:
-            return json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
+            return fromText(raw)
         except ValueError:
             return None
 
@@ -470,7 +473,7 @@ class RedisSessionStore(SessionStore):
         return max(60, this.lifetimeMinutes * 60)
 
     def write(this, identifier: str, data: dict[str, Any]) -> None:
-        this.client.set(this._key(identifier), json.dumps(data, default=str), ex=this._seconds())
+        this.client.set(this._key(identifier), toText(data), ex=this._seconds())
 
     def destroy(this, identifier: str) -> None:
         this.client.delete(this._key(identifier))
@@ -494,7 +497,7 @@ class RedisSessionStore(SessionStore):
         redis = this._asyncRedis()
         if redis is None:
             return await super()._writeAsync(identifier, data)
-        await redis.set(this._key(identifier), json.dumps(data, default=str), ex=this._seconds())
+        await redis.set(this._key(identifier), toText(data), ex=this._seconds())
 
     async def _destroyAsync(this, identifier: str) -> None:
         redis = this._asyncRedis()
@@ -511,7 +514,7 @@ class SessionManager:
     """Reads config/session.py and hands out Session objects for the chosen driver."""
 
     def __init__(this, settings: dict[str, Any] | None, appName: str = "venom", basePath: Path | None = None,
-                 appKey: str = "", connectionResolver: Any = None) -> None:
+                 appKey: str = "", connectionResolver: Any = None, previousKeys: Any = ()) -> None:
         settings = dict(settings or {})
         this.driver = settings.get("driver", "file")
         this.lifetime = int(settings.get("lifetime", 120))
@@ -531,7 +534,7 @@ class SessionManager:
         if not folder.is_absolute() and basePath:
             folder = Path(basePath) / folder
         this.folder = folder
-        this.signer = Signer(appKey)
+        this.signer = Signer(appKey, previousKeys)
         this.connectionResolver = connectionResolver
         this._array = ArraySessionStore()
         this._file: FileSessionStore | None = None
@@ -575,16 +578,21 @@ class SessionManager:
 
     def _sessionFor(this, request: Any) -> Session:
         """The session the request's cookie names, not yet read from its store."""
-        store = this.store()
-        raw = request.cookie(this.cookieName) if request is not None else None
-        identifier = this.signer.unsign(raw) if this.driver != "cookie" else (raw[:40] if raw else None)
-        if this.driver == "cookie" and isinstance(store, CookieSessionStore) and raw and len(raw) > 41:
-            identifier = raw[:40]
-            store.load(identifier, raw[41:])
-        session = Session(store, identifier)
-        if isinstance(store, DatabaseSessionStore):
-            store.request = request
+        session = this.fromCookie(request.cookie(this.cookieName) if request is not None else None)
+        if isinstance(session.store, DatabaseSessionStore):
+            session.store.request = request
         return session
+
+    def fromCookie(this, raw: str | None) -> Session:
+        """The session a cookie value names, not yet read from its store: a new one when it names none."""
+        store = this.store()
+        if isinstance(store, CookieSessionStore):
+            identifier = raw[:40] if raw else None
+            if identifier and raw and len(raw) > 41:
+                store.load(identifier, raw[41:])
+        else:
+            identifier = this.signer.unsign(raw)
+        return Session(store, identifier)
 
     # Around a request: what the StartSession middleware does, in one place for sync and async.
 

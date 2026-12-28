@@ -103,8 +103,9 @@ def test_url_defaults_and_the_url_helper(project):
     Route.router.reset()
     Route.get("/{locale}/docs", lambda locale: locale).name("docs")
     URL.defaults({"locale": "en"})
-    assert route("docs") == "/en/docs"
-    assert route("docs", {"locale": "fr"}) == "/fr/docs"
+    assert route("docs") == "http://localhost/en/docs" and route("docs", None, False) == "/en/docs"
+    assert route("docs", {"locale": "fr"}, absolute=False) == "/fr/docs"
+    assert url(route("docs")) == route("docs")  # already a whole URL
     base = url()
     assert isinstance(base, str) and base == "http://localhost"
     assert url().previous("/home") == "http://localhost/home"

@@ -200,13 +200,17 @@ class Request:
         return this.scheme() in ("https", "wss")
 
     def url(this) -> str:
-        return this.path
+        """The URL without its query string: https://example.com/posts. `request.path` is the path alone."""
+        return this.root() + this.path
 
     def root(this) -> str:
         """Scheme and host of the request: https://example.com. Behind a trusted proxy, X-Forwarded-Proto
-        and -Host win; from anyone else they are ignored."""
+        wins, and X-Forwarded-Host when TRUSTED_PROXIES names the proxy; from anyone else they are ignored."""
+        from venom.http.proxies import believesForwardedHost
+
         scheme = this.scheme()
-        host = (this._forwarded("x-forwarded-host") or this.headers.get("host") or "").split(",")[0].strip()
+        forwardedHost = this._forwarded("x-forwarded-host") if believesForwardedHost() else None
+        host = (forwardedHost or this.headers.get("host") or "").split(",")[0].strip()
         if not host:
             server = this.scope.get("server")
             if server:
@@ -221,8 +225,9 @@ class Request:
         return this.root()
 
     def fullUrl(this) -> str:
+        """The URL with its query string."""
         qs = this.scope.get("query_string", b"").decode()
-        return this.path + (f"?{qs}" if qs else "")
+        return this.url() + (f"?{qs}" if qs else "")
 
     def cookie(this, name: str, default: Any = None) -> Any:
         return this.cookies.get(name, default)

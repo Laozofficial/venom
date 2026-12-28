@@ -309,11 +309,12 @@ class Application:
 
     def _configureSessions(this) -> None:
         from venom.session import SessionManager
+        from venom.support.sealed import applicationKeys
 
         settings = config("session")
         this.sessions = SessionManager(settings if isinstance(settings, dict) else {}, str(config("app.name") or "venom"),
                                        this.basePath, str(config("app.key") or ""),
-                                       connectionResolver("The database session driver"))
+                                       connectionResolver("The database session driver"), applicationKeys()[1:])
 
     def _configureAuth(this) -> None:
         from venom.auth import bootAuth
