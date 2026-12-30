@@ -3,13 +3,53 @@
 Every release of venom is listed here, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
 [Semantic Versioning](https://semver.org/). Releases live on the branch of their line
-(`0.x` now, `1.x` after 1.0) and each one is tagged, so any version can be installed,
+(`0.x`, `1.x`) and each one is tagged, so any version can be installed,
 read and patched:
 
     pip install "venom-framework==0.0.5"
     git checkout v0.0.1
 
 ## [Unreleased]
+
+## [1.0.0] - 2026-12-30
+
+The first stable release. Everything documented keeps working in every 1.x release; the
+[API stability page](https://venom.twelveai.app/docs/1.x/stability) says exactly what that covers.
+
+### Security
+
+- Values in the queue and the cache are signed with `APP_KEY`, and unsigned ones are refused, so writing to Redis or the
+  `jobs` table no longer runs code in a worker. `APP_ACCEPT_UNSIGNED=true` accepts jobs queued by 0.x.
+- The `cookie` session driver encrypts the cookie.
+- `X-Forwarded-Host` is believed only when `TRUSTED_PROXIES` names the proxy.
+- `Http.attach` never reads a string as a path. Pass a `Path` or an open file to send a file from disk.
+
+### Added
+
+- `deleteWhenMissingModels` on jobs, and `ttl` on a cache store.
+- `APP_PREVIOUS_KEYS` is accepted for sessions, signed URLs, the queue and the cache.
+
+### Changed
+
+- **Breaking.** `route()`, `request.url()` and `request.fullUrl()` return absolute URLs. `route(name, params, False)` and
+  `request.path` give the path.
+- **Breaking.** `Cache.put()`, `add()` and `putMany()` without a time keep the item until it is removed.
+- **Breaking.** A model in a queued job is stored as its class and key and read again by the worker.
+- **Breaking.** A date without a timezone is in the app's timezone in the cache, the queue and signed URLs.
+- `venom.Collection` behaves as `venomorm.Collection`, and `isinstance` accepts either.
+- Session values keep their type.
+- The Venom packages it asks for are the 1.x ones.
+- Tested on Python 3.11 to 3.15.
+
+### Fixed
+
+- `Http.withDigestAuth()` answers the server's challenge, and `Http.maxRedirects()` is respected.
+- `dispatchIf` and `dispatchUnless` return something that can be chained when nothing is dispatched.
+- Locks work with a cache store of your own, and the `file` store applies the cache prefix.
+- A `file` session on Windows is saved under heavy simultaneous use.
+- A value kept in the database cache for a few seconds, and a database cache lock, could end up to one second
+  early: the expiry was rounded down to a whole second. A lock could let a second holder in before its time was
+  up. Expiry is rounded up now. The DynamoDB store had the same fault for values.
 
 ## [0.0.31] - 2026-12-22
 

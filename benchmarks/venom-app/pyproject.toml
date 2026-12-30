@@ -21,4 +21,4 @@ python_files = ["*Test.py", "test_*.py"]
 # seeders = "database/seeders"
 # factories = "database/factories"
 # views = "resources/views"
-# Every kind: https://venom.twelveai.app/docs/0.x/structure#moving-folders
+# Every kind: https://venom.twelveai.app/docs/1.x/structure#moving-folders

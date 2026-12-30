@@ -22,7 +22,7 @@ async def exercise(store: Repository) -> dict:
     out["default"] = await store.get("missing", "fallback")
     out["callable_default"] = await store.get("missing", lambda: "computed")
     out["has"] = [await store.has("name"), await store.missing("missing")]
-    await store.put("expired", "x", dt.datetime.now() - dt.timedelta(seconds=5))
+    await store.put("expired", "x", dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=5))
     out["expired"] = await store.get("expired")
     out["add"] = [await store.add("name", "Grace", 60), await store.add("fresh", "yes", 60)]
 

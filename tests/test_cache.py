@@ -49,7 +49,7 @@ def exercise(store):
     out['has'] = [store.has('name'), store.has('missing')]
     store.put('short', 'gone soon', dt.timedelta(seconds=1))
     out['short_before'] = store.get('short')
-    store.put('expired', 'x', dt.datetime.now() - dt.timedelta(seconds=5))
+    store.put('expired', 'x', dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=5))
     out['expired'] = store.get('expired')
     out['add'] = [store.add('name', 'Grace', 60), store.add('fresh', 'yes', 60)]
     out['remember'] = [store.remember('calc', 60, lambda: 40 + 2), store.remember('calc', 60, lambda: 0)]

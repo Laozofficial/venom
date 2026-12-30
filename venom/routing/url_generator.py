@@ -33,11 +33,11 @@ class UrlGenerator:
 
         return url(path)
 
-    def route(this, name: str, params: dict | Any = None) -> str:
-        """The URL of a named route."""
+    def route(this, name: str, params: dict | Any = None, absolute: bool = True) -> str:
+        """The URL of a named route, with the host the visitor is on. absolute=False gives the path only."""
         from venom.support.helpers import route
 
-        return route(name, params)
+        return route(name, params, absolute)
 
     def asset(this, path: str) -> str:
         """The URL of a file in public/: ASSET_URL when set (a CDN), else APP_URL."""
@@ -48,12 +48,12 @@ class UrlGenerator:
     def current(this) -> str:
         """The current URL without its query string, as the visitor sent it."""
         request = this._request()
-        return request.root() + request.url() if request is not None else this.to()
+        return request.url() if request is not None else this.to()
 
     def full(this) -> str:
         """The current URL with its query string."""
         request = this._request()
-        return request.root() + request.fullUrl() if request is not None else this.to()
+        return request.fullUrl() if request is not None else this.to()
 
     def previous(this, fallback: str | None = None) -> str:
         """The last page this visitor saw with GET (web routes remember it), or the fallback."""
@@ -92,9 +92,7 @@ class UrlGenerator:
         if expiration is not None:
             values["expires"] = expiresAt(expiration)
         values = dict(sorted(values.items()))
-        target = this.route(name, values)
-        if absolute and not target.startswith(("http://", "https://")):
-            target = this.root().rstrip("/") + target
+        target = this.route(name, values, absolute)
         separator = "&" if "?" in target else "?"
         return f"{target}{separator}signature={signUrl(target)}"
 
@@ -115,10 +113,10 @@ class UrlGenerator:
         ignored = {"signature", *(ignoreQuery or [])}
         pairs = [(key, value) for key, value in parse_qsl(request.scope.get("query_string", b"").decode("utf-8"),
                                                           keep_blank_values=True) if key not in ignored]
-        base = (request.root() + request.url()) if absolute else request.url()
+        base = request.url() if absolute else request.path
         original = base + (f"?{urlencode(pairs)}" if pairs else "")
         given = str(request.query("signature") or "")
-        return bool(given) and hmac.compare_digest(signUrl(original), given)
+        return bool(given) and any(hmac.compare_digest(signature.encode(), given.encode()) for signature in _signatures(original))
 
     def signatureHasNotExpired(this, request: Any) -> bool:
         expires = request.query("expires")
@@ -152,18 +150,28 @@ class UrlGenerator:
 def expiresAt(expiration: Any) -> int:
     """A Unix time from seconds from now, a timedelta, or a datetime."""
     if isinstance(expiration, dt.datetime):
-        return int(expiration.timestamp())
+        from venom.support.carbon import momentOf
+
+        return int(momentOf(expiration))
     if isinstance(expiration, dt.timedelta):
         return int(time.time() + expiration.total_seconds())
     return int(time.time() + float(expiration))
 
 
 def signUrl(url: str) -> str:
-    from venom.encryption import parseKey
-    from venom.support.config import config
+    from venom.encryption import EncryptException
 
-    key = parseKey(str(config("app.key") or ""))
-    return hmac.new(key, url.encode("utf-8"), hashlib.sha256).hexdigest()
+    signatures = _signatures(url)
+    if not signatures:
+        raise EncryptException("No application encryption key has been specified. Run `venom key:generate`.")
+    return signatures[0]
+
+
+def _signatures(url: str) -> list[str]:
+    """The URL's signature with APP_KEY, then with each of APP_PREVIOUS_KEYS, so links already sent keep working."""
+    from venom.support.sealed import applicationKeys
+
+    return [hmac.new(key, url.encode("utf-8"), hashlib.sha256).hexdigest() for key in applicationKeys()]
 
 
 class URL:
@@ -178,8 +186,8 @@ class URL:
         return cls.generator().to(path)
 
     @classmethod
-    def route(cls, name: str, params: dict | Any = None) -> str:
-        return cls.generator().route(name, params)
+    def route(cls, name: str, params: dict | Any = None, absolute: bool = True) -> str:
+        return cls.generator().route(name, params, absolute)
 
     @classmethod
     def asset(cls, path: str) -> str:

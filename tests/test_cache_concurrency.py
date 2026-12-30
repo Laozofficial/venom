@@ -77,11 +77,11 @@ def test_an_expired_lock_has_one_new_owner(tmp_path):
 
 
 def test_increments_keep_the_expiry(store):
-    store.put("hits", 0, 30)
+    store.put("hits", 0, 300)
     for _ in range(100):
         store.increment("hits")
     assert store.get("hits") == 100
-    assert store.remainingSeconds("hits") >= 25
+    assert 200 <= store.remainingSeconds("hits") <= 300
 
 
 def test_expired_files_are_removed_and_flush_keeps_working(tmp_path):

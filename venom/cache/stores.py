@@ -8,8 +8,8 @@ normalised by the repository.
 from __future__ import annotations
 
 import hashlib
+import math
 import os
-import pickle
 import secrets
 import threading
 import time
@@ -20,6 +20,7 @@ from typing import Any, Callable, Iterator
 from venom.support.asynchronous import awaitCall, runSync
 from venom.support.awaitable import awaitable, syncCode
 from venom.support.files import whenFree
+from venom.support.sealed import InvalidPayload, dumps, loads
 
 
 @awaitable
@@ -66,7 +67,9 @@ class Store:
         return None
 
     def lock(this, name: str, seconds: int = 0, owner: str | None = None) -> "Lock":
-        raise NotImplementedError(f"{type(this).__name__} does not support locks.")
+        """A lock kept in the store itself. Between processes it is as safe as the store's add(): override
+        add() with one step of your backend (SET NX, INSERT) when more than one process takes locks."""
+        return _StoreLock(this, name, seconds, owner)
 
     def restoreLock(this, name: str, owner: str) -> "Lock":
         return this.lock(name, 0, owner)
@@ -153,11 +156,16 @@ class _AnswersInPlace:
 
 
 def _serialize(value: Any) -> bytes:
-    return pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL)
+    """Pickled and signed with APP_KEY. A cached model keeps its columns, as it was when it was cached."""
+    return dumps(value, "cache", references=False)
 
 
 def _unserialize(data: bytes) -> Any:
-    return pickle.loads(data)
+    """The value, or None when this app did not write it: a cache is there to be filled again."""
+    try:
+        return loads(data, "cache")
+    except InvalidPayload:
+        return None
 
 
 def _expiryFrom(seconds: int | None) -> float | None:
@@ -425,18 +433,46 @@ def _unlockFile(handle: int) -> None:
     # Elsewhere closing the file releases it
 
 
+class _StoreLock(Lock):
+    """For a store of your own that brings no lock: a value under a key of its own."""
+
+    _turn = threading.RLock()
+
+    def __init__(this, store: Store, name: str, seconds: int, owner: str | None = None) -> None:
+        super().__init__(name, seconds, owner)
+        this.store = store
+        this.key = f"lock:{name}"
+
+    def acquire(this) -> bool:
+        with this._turn:
+            return bool(this.store.add(this.key, this.ownerToken, this.seconds if this.seconds > 0 else None))
+
+    def release(this) -> bool:
+        with this._turn:
+            if not this.isOwnedByCurrentProcess():
+                return False
+            this.store.forget(this.key)
+            return True
+
+    def forceRelease(this) -> None:
+        this.store.forget(this.key)
+
+    def currentOwner(this) -> str | None:
+        return this.store.get(this.key)
+
+
 class _FileLock(Lock):
     def __init__(this, store: "FileStore", name: str, seconds: int, owner: str | None = None) -> None:
         super().__init__(name, seconds, owner)
         this.store = store
 
     def _path(this) -> Path:
-        return this.store.lockFolder / (hashlib.sha1(this.name.encode()).hexdigest() + ".lock")
+        return this.store.lockFolder / (hashlib.sha1((this.store.prefix + this.name).encode()).hexdigest() + ".lock")
 
     def _read(this) -> tuple[str, float | None] | None:
         path = this._path()
         try:
-            owner, _comma, expiry = whenFree(lambda: path.read_text(encoding="utf-8")).partition(",")
+            owner, _comma, expiry = whenFree(lambda: path.read_text(encoding="utf-8"), path).partition(",")
         except OSError:
             return None
         return owner, (None if expiry in ("", "None") else float(expiry))
@@ -449,7 +485,7 @@ class _FileLock(Lock):
                 return False
             expiry = None if this.seconds <= 0 else now + this.seconds
             path = this._path()
-            whenFree(lambda: path.write_text(f"{this.ownerToken},{expiry}", encoding="utf-8"))
+            whenFree(lambda: path.write_text(f"{this.ownerToken},{expiry}", encoding="utf-8"), path)
             return True
 
     def release(this) -> bool:
@@ -465,7 +501,8 @@ class _FileLock(Lock):
 
     def _remove(this) -> None:
         try:
-            whenFree(this._path().unlink)
+            path = this._path()
+            whenFree(path.unlink, path)
         except OSError:
             pass
 
@@ -488,13 +525,13 @@ class FileStore(Store):
         this.permission = config.get("permission")
 
     def _path(this, key: str) -> Path:
-        digest = hashlib.sha1(key.encode("utf-8")).hexdigest()
+        digest = hashlib.sha1((this.prefix + key).encode("utf-8")).hexdigest()
         return this.folder / digest[:2] / digest[2:4] / digest
 
     def _readEntry(this, key: str) -> tuple[Any, float | None] | None:
         path = this._path(key)
         try:
-            raw = whenFree(path.read_bytes)
+            raw = whenFree(path.read_bytes, path)
         except OSError:
             return None
         try:
@@ -513,7 +550,7 @@ class FileStore(Store):
         temporary = path.with_name(path.name + f".{secrets.token_hex(4)}.tmp")
         temporary.write_bytes(header + b"\n" + _serialize(value))
         try:
-            whenFree(lambda: os.replace(temporary, path))
+            whenFree(lambda: os.replace(temporary, path), path)
         except OSError:
             temporary.unlink(missing_ok=True)
             raise
@@ -564,7 +601,8 @@ class FileStore(Store):
     def forget(this, key: str) -> bool:
         with _alone(this.folder, key):
             try:
-                whenFree(this._path(key).unlink)
+                path = this._path(key)
+                whenFree(path.unlink, path)
                 return True
             except OSError:
                 return False
@@ -575,7 +613,7 @@ class FileStore(Store):
         for file in this.folder.rglob("*"):
             if file.is_file() and not file.name.startswith(_guardPrefix):
                 try:
-                    whenFree(file.unlink)
+                    whenFree(file.unlink, file)
                 except OSError:
                     pass
         return True
@@ -600,7 +638,7 @@ class _DatabaseLock(Lock):
     def acquire(this) -> bool:
         table = this.store.connection().table(this.store.lockTable)
         now = int(time.time())
-        expiry = now + (this.seconds if this.seconds > 0 else 86400)
+        expiry = _wholeExpiry(this.seconds if this.seconds > 0 else 86400)
         key = this.store.prefix + this.name
         row = table.where("key", key).first()
         if row is None:
@@ -724,14 +762,15 @@ class DatabaseStore(Store):
         row = this._query().where("key", this.prefix + key).first()
         if row is None or row["expiration"] is None:
             return None
-        return max(0, int(row["expiration"]) - int(time.time()))
+        return max(0, int(int(row["expiration"]) - time.time()))
 
     def lock(this, name: str, seconds: int = 0, owner: str | None = None) -> Lock:
         return _DatabaseLock(this, name, seconds, owner)
 
 
 def _wholeExpiry(seconds: int | None) -> int | None:
-    return None if seconds is None else int(time.time()) + seconds
+    """Rounded up, so a value lives at least as long as it was asked to."""
+    return None if seconds is None else math.ceil(time.time() + seconds)
 
 
 def _rowExpired(row: dict[str, Any]) -> bool:
@@ -804,7 +843,7 @@ def _forRedis(value: Any) -> bytes:
 
 def _fromRedis(data: bytes) -> Any:
     try:
-        return int(data)  # a pickle never reads as a number: it starts with a byte that is not a digit
+        return int(data)  # a pickle never reads as a number: neither it nor its signature starts with a digit
     except ValueError:
         return _unserialize(data)
 
@@ -1112,7 +1151,7 @@ class DynamoDbStore(Store):
         return {this.keyAttribute: {"S": this.prefix + key}}
 
     def _expiresAt(this, seconds: int | None) -> str:
-        return str(int(time.time()) + (seconds if seconds is not None else _DYNAMODB_FOREVER_SECONDS))
+        return str(math.ceil(time.time() + (seconds if seconds is not None else _DYNAMODB_FOREVER_SECONDS)))
 
     def _isExpired(this, item: dict[str, Any]) -> bool:
         expiry = item.get(this.expirationAttribute)
@@ -1201,7 +1240,7 @@ class DynamoDbStore(Store):
         item = response.get("Item")
         if not item or this.expirationAttribute not in item:
             return None
-        return max(0, int(float(item[this.expirationAttribute]["N"])) - int(time.time()))
+        return max(0, int(float(item[this.expirationAttribute]["N"]) - time.time()))
 
     def lock(this, name: str, seconds: int = 0, owner: str | None = None) -> Lock:
         return _DynamoDbLock(this, name, seconds, owner)

@@ -1315,6 +1315,12 @@ def fromStorage(value: dt.datetime) -> Carbon:
     return Carbon.instance(value if value.tzinfo else value.replace(tzinfo=_defaultZone()))
 
 
+def momentOf(value: dt.datetime) -> float:
+    """The Unix time of a date. One without a zone is in the app's timezone, as dates read from a model
+    are, so it means the same on a server set to another one."""
+    return dt.datetime.timestamp(value if value.tzinfo else value.replace(tzinfo=_defaultZone()))
+
+
 def _singularUnit(unit: str) -> str:
     """'Days', 'day' and 'DAYS' are 'day'; 'centuries' is 'century'."""
     unit = unit.lower().strip()

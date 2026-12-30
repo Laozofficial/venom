@@ -1,4 +1,4 @@
-"""Broadcasting: events sent to the browser over websockets. See /docs/0.x/broadcasting."""
+"""Broadcasting: events sent to the browser over websockets. See /docs/1.x/broadcasting."""
 
 from venom import env
 

@@ -86,8 +86,11 @@ def back(fallback: str = "/", status: int = 302) -> Any:
     return redirectBack(fallback, status)
 
 
-def route(name: str, params: dict | Any = None) -> str:
+def route(name: str, params: dict | Any = None, absolute: bool = True) -> str:
+    """The URL of a named route: https://example.com/posts/1, on the host the visitor is on, or APP_URL
+    outside a request. route(name, params, False) is the path only: /posts/1."""
     from venom.routing import Route
+    from venom.routing.url_generator import UrlGenerator
 
     if params is not None and not isinstance(params, dict):
         from venom.routing.route import parameterNames
@@ -96,7 +99,10 @@ def route(name: str, params: dict | Any = None) -> str:
         names = parameterNames(definition.uri) if definition else []
         # The model itself, so a {post:slug} route fills in the slug rather than the id
         params = {names[0]: params} if names else {}
-    return Route.router.url(name, params)
+    path = Route.router.url(name, params)
+    if not absolute or path.startswith(("http://", "https://")):
+        return path
+    return UrlGenerator().root().rstrip("/") + path
 
 
 def url(path: str = "") -> str:
@@ -105,6 +111,8 @@ def url(path: str = "") -> str:
     from venom.routing.url_generator import UrlString
     from venom.support.config import config
 
+    if path.startswith(("http://", "https://", "//", "mailto:", "tel:")):
+        return path
     base = str(config("app.url") or "").rstrip("/")
     return f"{base}/{path.lstrip('/')}" if path else UrlString(base)
 

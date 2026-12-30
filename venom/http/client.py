@@ -22,6 +22,7 @@ import fnmatch
 import inspect
 import json as jsonModule
 import mimetypes
+import os
 import re
 import ssl
 import time
@@ -29,6 +30,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from pathlib import Path
 from typing import Any, Callable, Iterable, NoReturn
 from venom.support.awaitable import awaitable
 
@@ -364,7 +366,8 @@ class PendingRequest:
         this.retryThrow = True
         this.verifyTls: bool | str = True
         this.followRedirects = True
-        this.maxRedirects = 5
+        this.redirectLimit = 5
+        this.digestAuth: tuple[str, str] | None = None
         this.throwOnFailure = False
         this.throwCallback: Callable | None = None
         this.beforeSendingCallbacks: list[Callable] = []
@@ -425,17 +428,19 @@ class PendingRequest:
         return this
 
     def attach(this, name: str, contents: Any, filename: str | None = None, headers: dict[str, str] | None = None) -> "PendingRequest":
+        """Send a file with the form. contents is what the file holds (text or bytes), an open file, or a
+        Path to read. Text is never taken for a path, so a visitor's input cannot send a file of the server."""
         if isinstance(contents, (list, tuple)) and not isinstance(contents, bytes):
             for entry in contents:
                 this.attach(*entry)
             return this
-        data = contents.read() if hasattr(contents, "read") else contents
-        if isinstance(data, str) and filename is None and len(data) < 4096 and "\n" not in data and _isPath(data):
-            from pathlib import Path
-
-            path = Path(data)
-            data = path.read_bytes()
-            filename = path.name
+        if isinstance(contents, Path):
+            data, filename = contents.read_bytes(), filename or contents.name
+        elif hasattr(contents, "read"):
+            data, opened = contents.read(), getattr(contents, "name", None)
+            filename = filename or (os.path.basename(opened) if isinstance(opened, str) else None)
+        else:
+            data = contents
         this.pendingFiles.append({"name": name, "contents": data.encode() if isinstance(data, str) else data, "filename": filename, "headers": headers or {}})
         return this.asMultipart()
 
@@ -457,7 +462,9 @@ class PendingRequest:
         return this.withHeaders({"Authorization": f"Basic {token}"})
 
     def withDigestAuth(this, username: str, password: str) -> "PendingRequest":
-        return this.withBasicAuth(username, password)
+        """Answer the server's challenge with a digest of the password, which is never sent itself."""
+        this.digestAuth = (username, password)
+        return this
 
     def withToken(this, token: str, tokenType: str = "Bearer") -> "PendingRequest":
         return this.withHeaders({"Authorization": f"{tokenType} {token}".strip()})
@@ -514,7 +521,7 @@ class PendingRequest:
         return this
 
     def maxRedirects(this, count: int) -> "PendingRequest":
-        this.maxRedirects = count
+        this.redirectLimit = count
         return this
 
     def sinkTo(this, path: str) -> "PendingRequest":
@@ -1215,12 +1222,6 @@ def _encodeMultipart(fields: dict[str, Any], files: list[dict]) -> tuple[bytes, 
     return b"".join(chunks), boundary
 
 
-def _isPath(value: str) -> bool:
-    import os
-
-    return os.path.isfile(value)
-
-
 def _jsonDefault(value: Any) -> Any:
     import datetime as dt
 
@@ -1282,9 +1283,11 @@ def _httpxClientOptions(httpx: Any, pending: PendingRequest) -> dict[str, Any]:
         "verify": pending.verifyTls,
         "timeout": httpx.Timeout(pending.timeoutSeconds, connect=pending.connectTimeoutSeconds or pending.timeoutSeconds),
         "follow_redirects": pending.followRedirects,
-        "max_redirects": pending.maxRedirects,
+        "max_redirects": pending.redirectLimit,
         "proxy": pending.proxyUrl,
     }
+    if pending.digestAuth:
+        options["auth"] = httpx.DigestAuth(*pending.digestAuth)
     if "transport" in pending.optionsMap:          # an httpx transport, e.g. httpx.MockTransport in tests
         options["transport"] = pending.optionsMap["transport"]
     return options

@@ -58,7 +58,8 @@ def test_an_optional_parameter_may_be_left_off(project):
 
 def test_route_urls_leave_missing_optional_parameters_off(project):
     assert client(project).get("/links").json() == {
-        "with": "/users/ada", "without": "/users", "extra": "/users/ada?tab=posts"}
+        "with": "http://testserver/users/ada", "without": "http://testserver/users",
+        "extra": "http://testserver/users/ada?tab=posts"}
 
 
 def test_api_validation_errors_are_json_without_an_accept_header(project):

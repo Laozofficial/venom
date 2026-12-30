@@ -15,8 +15,9 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import os
 from http.cookies import SimpleCookie
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 
 class Cookie:
@@ -152,28 +153,81 @@ def parseCookieHeader(header: str | None) -> dict[str, str]:
 
 
 class Signer:
-    """Sign a value with the app key so a client cannot forge it: value.signature."""
+    """Sign a value with the app key so a client cannot forge it: value.signature. A value signed or
+    encrypted with one of the previous keys is still read, so changing APP_KEY logs nobody out."""
 
-    def __init__(this, key: str) -> None:
+    def __init__(this, key: str | bytes | None, previousKeys: Iterable[str | bytes] = ()) -> None:
+        this.key = this._bytes(key)
+        this.previousKeys = [this._bytes(previous) for previous in previousKeys if previous]
+
+    @staticmethod
+    def _bytes(key: str | bytes | None) -> bytes:
         raw = key or ""
-        if raw.startswith("base64:"):
-            raw = base64.b64decode(raw[7:]).decode("latin-1")
-        this.key = raw.encode("utf-8")
+        if isinstance(raw, str) and raw.startswith("base64:"):
+            raw = base64.b64decode(raw[7:])
+        # The key's bytes as Venom has always signed cookies with them, so cookies stay valid
+        return raw.decode("latin-1").encode("utf-8") if isinstance(raw, bytes) else raw.encode("utf-8")
 
-    def sign(this, value: str) -> str:
-        return f"{value}.{this.signature(value)}"
-
-    def signature(this, value: str) -> str:
+    def _requireKey(this) -> None:
         if not this.key:
             # A signature under an empty key is one anyone can compute: with the cookie session
             # driver that would let a visitor write their own session, logged-in user included.
             from venom.encryption import EncryptException
 
             raise EncryptException("No application encryption key has been specified. Run `venom key:generate`.")
-        return hmac.new(this.key, value.encode("utf-8"), hashlib.sha256).hexdigest()
+
+    def sign(this, value: str) -> str:
+        return f"{value}.{this.signature(value)}"
+
+    def signature(this, value: str) -> str:
+        this._requireKey()
+        return this._signatureWith(this.key, value)
+
+    @staticmethod
+    def _signatureWith(key: bytes, value: str) -> str:
+        return hmac.new(key, value.encode("utf-8"), hashlib.sha256).hexdigest()
 
     def unsign(this, signed: str | None) -> str | None:
         if not signed or "." not in signed:
             return None
+        this._requireKey()
         value, _dot, signature = signed.rpartition(".")
-        return value if hmac.compare_digest(this.signature(value), signature) else None
+        given = signature.encode("utf-8")
+        valid = any(hmac.compare_digest(this._signatureWith(key, value).encode("ascii"), given)
+                    for key in (this.key, *this.previousKeys))
+        return value if valid else None
+
+    # Encrypted values, for what the visitor should not read. The label is part of the seal: a value
+    # made for one label (a session id) does not open under another.
+
+    _ENCRYPTED = "e1."
+
+    @staticmethod
+    def _cipher(key: bytes) -> Any:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+        return AESGCM(hashlib.sha256(b"venom cookie:" + key).digest())
+
+    def encrypt(this, value: str, label: str) -> str:
+        this._requireKey()
+        nonce = os.urandom(12)
+        sealed = nonce + this._cipher(this.key).encrypt(nonce, value.encode("utf-8"), label.encode("utf-8"))
+        return this._ENCRYPTED + base64.urlsafe_b64encode(sealed).decode("ascii").rstrip("=")
+
+    def decrypt(this, value: str | None, label: str) -> str | None:
+        if not value or not value.startswith(this._ENCRYPTED):
+            return None
+        this._requireKey()
+        from cryptography.exceptions import InvalidTag
+
+        text = value[len(this._ENCRYPTED):]
+        try:
+            sealed = base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+        except ValueError:
+            return None
+        for key in (this.key, *this.previousKeys):
+            try:
+                return this._cipher(key).decrypt(sealed[:12], sealed[12:], label.encode("utf-8")).decode("utf-8")
+            except (InvalidTag, ValueError):
+                continue
+        return None

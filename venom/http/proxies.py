@@ -10,6 +10,9 @@ TRUSTED_PROXIES in .env (config 'app.trusted_proxies') changes that:
     TRUSTED_PROXIES=*                          every proxy (only when nothing reaches the app directly)
     TRUSTED_PROXIES=203.0.113.0/24,10.0.0.7    these addresses and ranges, instead of the private ones
     TRUSTED_PROXIES=none                       no proxy: forwarded headers are ignored
+
+X-Forwarded-Host is believed only when TRUSTED_PROXIES names the proxy. nginx passes that header on
+as the visitor wrote it unless told otherwise, and it decides which host the app's links point at.
 """
 
 from __future__ import annotations
@@ -47,6 +50,12 @@ def _networks(setting: str) -> tuple[Any, ...] | str:
     if cleaned == "none":
         return ()
     return tuple(ipaddress.ip_network(part.strip(), strict=False) for part in cleaned.split(",") if part.strip())
+
+
+def believesForwardedHost() -> bool:
+    """True when the app itself says which proxies it trusts."""
+    setting = configuredProxies()
+    return setting not in (None, True, False) and str(setting).strip().lower() not in ("", "default")
 
 
 def isTrusted(address: str | None) -> bool:

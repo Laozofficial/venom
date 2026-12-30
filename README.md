@@ -8,7 +8,8 @@ commands, the same Fang-style templates, the same resource controllers. If you k
 Laravel, you can read a Venom project on day one. If you know neither, Venom is
 designed to be the first Python you ever write.
 
-> Status: pre-alpha. The design is settled; the code is just getting started.
+> Status: stable. Nothing documented changes in a breaking way within 1.x, as the
+> [API stability page](https://venom.twelveai.app/docs/1.x/stability) promises.
 > See [docs/design.md](docs/design.md) for the decisions that shape everything.
 
 ## The idea in one file
