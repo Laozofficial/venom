@@ -11,7 +11,7 @@ read and patched:
 
 ## [Unreleased]
 
-## [1.0.0] - 2026-12-28
+## [1.0.0] - 2026-12-30
 
 The first stable release. Everything documented keeps working in every 1.x release; the
 [API stability page](https://venom.twelveai.app/docs/1.x/stability) says exactly what that covers.
